@@ -102,11 +102,12 @@ def database(folder):
         yield db
 
 
-def add(folder, source, ranges):
+def add(folder, source, ranges, content_digest=None):
     source = source.resolve()
     stat = source.stat()
+    source_key = ["sha256", content_digest] if content_digest else [str(source), stat.st_size, stat.st_mtime_ns]
     for start, end in ranges:
-        identity = json.dumps([str(source), stat.st_size, stat.st_mtime_ns, float(start), float(end)])
+        identity = json.dumps([*source_key, float(start), float(end)])
         name = hashlib.sha256(identity.encode()).hexdigest() + ".mp4"
         target = folder / name
         if not target.exists():
