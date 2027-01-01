@@ -40,7 +40,7 @@ def schema(db):
 def local_video(db, digest, folder):
     errors = []
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
-        for source, member in db.execute("SELECT source,member FROM reference_files WHERE digest=?", (digest,)):
+        for source, member in db.execute("SELECT source,member FROM reference_files WHERE digest=?", (digest,)).fetchall():
             path = Path(source)
             try:
                 if path.is_dir():
