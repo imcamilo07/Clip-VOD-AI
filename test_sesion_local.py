@@ -3,6 +3,8 @@ from functools import partial
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 import tempfile
 from threading import Thread
 import unittest
@@ -31,6 +33,39 @@ class SesionLocal(unittest.TestCase):
             self.assertEqual(sum(r["edad_dias"] is not None for r in rows),121)
             self.assertEqual(sum(r["vistas_sobre_mediana"] is not None for r in rows),72)
 
+    def test_frontera_60_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp)
+            source=folder/"frontera.mp4"
+            clips.run("ffmpeg","-v","error","-f","lavfi","-i","color=black:s=160x90:r=8:d=48",
+                      "-f","lavfi","-i","testsrc2=size=160x90:rate=8:duration=20",
+                      "-f","lavfi","-i","color=black:s=160x90:r=8:d=4","-f","lavfi","-i","anullsrc=r=8000",
+                      "-filter_complex","[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]","-map","[v]","-map","3:a",
+                      "-t","72","-c:v","libx264","-c:a","aac",str(source))
+            source.with_suffix(".asr.json").write_text(json.dumps([
+                dict(start=48,end=60,text="¿Te acordás de lo que dijo mi parcero?"),
+                dict(start=60,end=68,text="¡Y apareció con el pastel! Jajaja.")]))
+            cmd=[sys.executable,str(Path(__file__).with_name("simular.py")),str(source),
+                 "--datos",str(folder),"--segmento","60","--duracion","12"]
+            subprocess.run(cmd+["--max-entregas","1"],check=True)
+            def active_scene():
+                with clips.database(folder) as db:
+                    return list(map(tuple,db.execute("SELECT a,b FROM stream_candidates WHERE a<68 AND b>48")))
+            self.assertEqual(active_scene(),[(48,60)])
+            subprocess.run(cmd,check=True)
+            self.assertEqual(active_scene(),[(48,68)])
+            with clips.database(folder) as db:
+                item=db.execute("""SELECT c.id,c.name,e.signals FROM stream_candidates s JOIN clips c ON c.id=s.clip
+                                   JOIN candidate_evidence e ON e.clip=c.id WHERE a=48 AND b=68""").fetchone()
+                self.assertEqual(len(json.loads(item["signals"])["subtitulos"]),2)
+                self.assertAlmostEqual(clips.probe(folder/item["name"])[0],20,delta=.25)
+                panel=clips.panel(db,"test").decode()
+                old=db.execute("SELECT clip FROM stream_superseded WHERE replacement=?",(item["id"],)).fetchone()[0]
+                self.assertNotIn(f'src="/video/{old}"',panel)
+                self.assertIn(f'src="/video/{item["id"]}"',panel)
+            subprocess.run(cmd,check=True)
+            self.assertEqual(active_scene(),[(48,68)])
+
     def test_simulacion(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder=Path(tmp)
@@ -46,7 +81,7 @@ class SesionLocal(unittest.TestCase):
                 deliver(folder,src,4,3,1,0)
             with clips.database(folder) as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM deliveries").fetchone()[0],0)
-                self.assertEqual(db.execute("SELECT count(*) FROM clips").fetchone()[0],1)
+                self.assertEqual(db.execute("SELECT count(*) FROM clips").fetchone()[0],0)
             deliver(folder,src,4,3,1,0)
             with clips.database(folder) as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM deliveries").fetchone()[0],1)

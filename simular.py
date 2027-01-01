@@ -16,6 +16,23 @@ def similar(a,b,c,d):
     return max(0,min(b,d)-max(a,c)) >= .5*min(b-a,d-c)
 
 
+def continuation(previous, boundary, beginning, speech, max_extension):
+    """Extend only an unfinished boundary candidate into contiguous, observed speech."""
+    start,end,clip=previous
+    if start<beginning or not boundary-0.25 <= end <= boundary+0.05:
+        return None
+    if not any(s["start"]<boundary and s["end"]>=boundary-.75 and s["end"]>start for s in speech):
+        return None
+    finish=end
+    for cue in speech:
+        if cue["end"]<=finish or cue["end"]<=boundary:
+            continue
+        if cue["start"]>finish+1 or cue["end"]>boundary+max_extension:
+            break
+        finish=cue["end"]
+    return (start-beginning,finish-beginning) if finish>end+.25 else None
+
+
 def deliver(folder,source,segment,length,limit,delay):
     with source.open("rb") as reader:
         digest=kick.file_digest(reader)
@@ -61,25 +78,48 @@ def deliver(folder,source,segment,length,limit,delay):
                 observed,audio=clips.probe(window)
                 span=min(observed,offset+size-beginning)
                 rows=clips.features(window,span,audio)
+                # A finalised ASR utterance becomes available only after its end.
+                observed_speech=[s for s in speech if s["end"]>beginning and s["end"]<=beginning+span+.001]
                 local_speech=[dict(start=max(0,s["start"]-beginning),end=min(span,s["end"]-beginning),text=s["text"])
-                              for s in speech if s["start"]<beginning+span and s["end"]>beginning]
+                              for s in observed_speech]
                 if local_speech:
                     window.with_suffix(".asr.json").write_text(json.dumps(local_speech,ensure_ascii=False))
-                scores,details=clips.candidate_batch(db,window,rows,span,length,5,0,bool(speech))
-                known=list(db.execute("SELECT a,b FROM stream_candidates WHERE session=?",(session,)))
-                for (a,b),score in scores.items():
+                scores,details=clips.candidate_batch(db,window,rows,span,length,5,0,bool(local_speech))
+                known=list(map(tuple,db.execute("SELECT a,b,clip FROM stream_candidates WHERE session=?",(session,))))
+                # Give completion of a known boundary scene priority over unrelated shorter windows.
+                proposals={}
+                for previous in known:
+                    extended=continuation(previous,offset,beginning,observed_speech,length)
+                    if extended:
+                        evidence=db.execute("SELECT score FROM candidate_evidence WHERE clip=?",(previous[2],)).fetchone()
+                        proposals[extended]=evidence[0] if evidence else 0.0
+                proposals.update(scores)
+                for (a,b),score in proposals.items():
                     absolute=(beginning+a,beginning+b)
-                    if absolute[1]<=offset or any(similar(*absolute,c,d) for c,d in known):
+                    if absolute[1]<=offset:
+                        continue
+                    overlaps=[old for old in known if similar(*absolute,*old[:2])]
+                    # Only a strictly longer candidate containing the partial scene at the
+                    # delivery boundary may replace it. Other overlaps are duplicates.
+                    if overlaps and not all(absolute[0]<=c+.05 and absolute[1]>d+.25 and
+                                            offset-.25<=d<=offset+.05 for c,d,_ in overlaps):
                         continue
                     key=f"sim:{session}:{beginning}:{offset}"
-                    clips.add(folder,window,[(a,b)],content_digest=key,scores={(a,b):score},
-                              details=details)
+                    metrics,caption=details.get((a,b),({"puntuacion_previa":score},""))
+                    metrics=dict(metrics,subtitulos=[s for s in observed_speech if s["start"]<absolute[1] and s["end"]>absolute[0]])
+                    if overlaps:
+                        metrics["continuacion"]=True
                     identity=json.dumps(["sha256",key,float(a),float(b)])
                     name=hashlib.sha256(identity.encode()).hexdigest()+".mp4"
-                    db.execute("INSERT OR IGNORE INTO stream_candidates SELECT ?,?,?,id FROM clips WHERE name=?",
-                               (session,*absolute,name))
-                    db.commit()
-                    known.append(absolute)
+                    with db:
+                        clips.add(folder,window,[(a,b)],content_digest=key,scores={(a,b):score},
+                                  details={(a,b):(metrics,caption)},connection=db,time_offset=beginning)
+                        child=db.execute("SELECT id FROM clips WHERE name=?",(name,)).fetchone()[0]
+                        for c,d,old_clip in overlaps:
+                            db.execute("INSERT INTO stream_superseded VALUES(?,?)",(old_clip,child))
+                            db.execute("DELETE FROM stream_candidates WHERE session=? AND clip=?",(session,old_clip))
+                        db.execute("INSERT INTO stream_candidates VALUES(?,?,?,?)",(session,*absolute,child))
+                    known=[k for k in known if k not in overlaps]+[(*absolute,child)]
                 db.execute("INSERT INTO deliveries VALUES(?,?)",(session,offset))
                 db.commit()
                 print(f"Entrega {offset:g}–{offset+size:g} s; contexto desde {beginning:g} s; {len(known)} candidatos acumulados.",flush=True)

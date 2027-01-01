@@ -9,3 +9,5 @@
 7. **Aprendizaje y publicación.** Usar decisiones históricas y métricas por cuenta y antigüedad. Calibrar el umbral en directos separados y añadir publicación mediante cuentas autorizadas, con reintentos idempotentes y registros por plataforma.
 
 8. **Validar el flujo editorial.** Medir cobertura de métricas sociales y OCR por cuenta, comprobar casos ausentes, revisar seguimiento de cara única frente a plano grupal y comparar aceptación y ajustes de candidatos experimentales antes de recalibrar la cuota.
+
+9. Ejecutar la verificación 257/121/72 con los nombres originales de los campos y conservar el respaldo en almacenamiento privado persistente. Revisar la cobertura de duración, tasas por mil y vistas por hora antes de comparar grupos. Medir un lote pequeño por etapa en la máquina objetivo y validar las continuaciones de frontera con una grabación autorizada y marcas humanas.

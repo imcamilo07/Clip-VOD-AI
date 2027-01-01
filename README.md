@@ -49,7 +49,7 @@ python importar.py --datos biblioteca --esperados 257 /ruta/a/la/tanda/*.zip
 
 También admite carpetas. Indexa los vídeos por contenido, registra las rutas relativas originales y guarda los documentos UTF-8 JSON, JSONL, NDJSON, CSV, TSV, TXT, SRT y VTT, incluidos sus comentarios. SQLite conserva el origen y el nombre del miembro para consultar los documentos junto a sus vídeos. Los ZIP se leen directamente; deben seguir disponibles para abrir los vídeos originales. Cada documento de texto admite hasta 64 MiB. La reimportación refresca ese origen y una discrepancia con el total esperado revierte toda la tanda. Las referencias se guardan separadas de los candidatos del selector.
 
-La estructura del ZIP real sigue sin verificarse. El importador conserva los documentos completos; vincular comentarios de un manifiesto global con vídeos específicos requiere conocer sus campos. El conteo verifica vídeos con bytes disponibles. Un catálogo que contenga únicamente enlaces requiere adaptar el importador a ese formato.
+El importador admite el manifiesto consolidado ClipVOD-v3.json. Recorre las listas por ID de publicación, conserva los metadatos originales y comprueba el SHA-256 del MP4. Para actualizar una biblioteca ya importada, ejecuta `python importar.py --datos biblioteca --revincular --esperados 257`. El resumen distingue vídeos cubiertos, registros vinculados y documentos pendientes.
 
 ## Ejecución bajo demanda
 
@@ -66,3 +66,5 @@ En el panel puedes seleccionar aprobación manual, automática o semiautomática
 Consulta [análisis e importación de referencias](REFERENCIAS.md) para asociar los archivos por tandas, detectar cambios de escena, guardar texto visible y conversaciones y usar estas últimas en los límites de los cortes.
 
 [Validación de los detectores, exportación de estadísticas y pruebas del editor con el corpus real](VALIDACION.md).
+
+[Metadatos reales, cohortes, conocimiento editable, respaldo/restauración, lotes y prueba de continuidad en Linux](SESION_LOCAL.md).

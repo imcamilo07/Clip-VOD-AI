@@ -161,6 +161,7 @@ def database(folder):
     with contextlib.closing(sqlite3.connect(folder / "clips.sqlite", timeout=30)) as db, db:
         db.row_factory = sqlite3.Row
         db.executescript("""
+          CREATE TABLE IF NOT EXISTS stream_superseded(clip INTEGER PRIMARY KEY,replacement INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS worker_control(id INTEGER PRIMARY KEY,paused INTEGER,experiment REAL);
           INSERT OR IGNORE INTO worker_control VALUES(1,0,20);
           CREATE TABLE IF NOT EXISTS job_status(source TEXT PRIMARY KEY,seconds REAL,total REAL,status TEXT,updated TEXT);
@@ -187,7 +188,7 @@ def database(folder):
         yield db
 
 
-def add(folder, source, ranges, content_digest=None, scores=None, details=None):
+def add(folder, source, ranges, content_digest=None, scores=None, details=None, connection=None, time_offset=0):
     source = source.resolve()
     stat = source.stat()
     source_key = ["sha256", content_digest] if content_digest else [str(source), stat.st_size, stat.st_mtime_ns]
@@ -200,11 +201,11 @@ def add(folder, source, ranges, content_digest=None, scores=None, details=None):
                 preview(source, target, start, end)
             except FileExistsError:
                 pass
-        with database(folder) as db:
+        with (database(folder) if connection is None else contextlib.nullcontext(connection)) as db:
             db.execute("""INSERT OR IGNORE INTO clips(source,name,start,end,state)
                 SELECT ?,?,?,?,CASE WHEN auto=1 OR (auto=2 AND ? >= (SELECT threshold FROM review_policy))
                 THEN 'aprobado' ELSE 'pendiente' END FROM settings""",
-                       (source.name, name, start, end, (scores or {}).get((start, end))))
+                       (source.name, name, start+time_offset, end+time_offset, (scores or {}).get((start, end))))
             if details and (start,end) in details:
                 metrics,caption = details[start,end]
                 db.execute("""INSERT OR IGNORE INTO candidate_evidence SELECT id,?,?,? FROM clips WHERE name=?""",
@@ -242,7 +243,7 @@ def panel(db, token):
     body += '</details>'
     for state, title in [('pendiente','Pendientes'), ('aprobado','Aprobados'), ('descartado','Descartados')]:
         body += f'<h2>{title}</h2>'
-        clips = db.execute('SELECT * FROM clips WHERE state=? ORDER BY id DESC',(state,)).fetchall()
+        clips = db.execute('SELECT * FROM clips WHERE state=? AND id NOT IN (SELECT clip FROM stream_superseded) ORDER BY id DESC',(state,)).fetchall()
         if not clips:
             body += '<p>Sin clips.</p>'
         for clip in clips:
