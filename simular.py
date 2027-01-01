@@ -24,7 +24,7 @@ def deliver(folder,source,segment,length,limit,delay):
     session=hashlib.sha256(json.dumps([digest,segment,length,speech_digest]).encode()).hexdigest()
     queue=folder/"entregas"/session
     queue.mkdir(parents=True,exist_ok=True)
-    duration,_=clips.probe(source)
+    duration,has_audio=clips.probe(source)
     speech=clips.speech_segments(transcript,duration) if speech_digest else []
     with clips.database(folder) as db:
         db.executescript("""
@@ -55,23 +55,25 @@ def deliver(folder,source,segment,length,limit,delay):
                     (temp/f"{i}.mp4").symlink_to(part.resolve())
                 listing.write_text("".join(f"file '{i}.mp4'\n" for i in range(len(parts))))
                 window=temp/f"ventana-{beginning}-{offset}.mp4"
-                clips.run("ffmpeg","-v","error","-f","concat","-safe","1","-i",str(listing),"-c","copy",str(window))
+                audio_opts=["-af","asetpts=N/SR/TB","-c:a","aac"] if has_audio else ["-an"]
+                clips.run("ffmpeg","-v","error","-f","concat","-safe","1","-i",str(listing),
+                          "-c:v","copy",*audio_opts,str(window))
                 observed,audio=clips.probe(window)
                 span=min(observed,offset+size-beginning)
                 rows=clips.features(window,span,audio)
                 local_speech=[dict(start=max(0,s["start"]-beginning),end=min(span,s["end"]-beginning),text=s["text"])
                               for s in speech if s["start"]<beginning+span and s["end"]>beginning]
-                ranked=clips.ranked_ranges(rows,span,length,5,segments=local_speech)
-                ranked=clips.preserve_speech(ranked,[(s["start"],s["end"]) for s in local_speech],span)
+                if local_speech:
+                    window.with_suffix(".asr.json").write_text(json.dumps(local_speech,ensure_ascii=False))
+                scores,details=clips.candidate_batch(db,window,rows,span,length,5,0,bool(speech))
                 known=list(db.execute("SELECT a,b FROM stream_candidates WHERE session=?",(session,)))
-                for a,b,score in ranked:
+                for (a,b),score in scores.items():
                     absolute=(beginning+a,beginning+b)
                     if absolute[1]<=offset or any(similar(*absolute,c,d) for c,d in known):
                         continue
                     key=f"sim:{session}:{beginning}:{offset}"
-                    cues=[s for s in local_speech if s["start"]<b and s["end"]>a]
                     clips.add(folder,window,[(a,b)],content_digest=key,scores={(a,b):score},
-                              details={(a,b):({"subtitulos":cues,"audiovisual":score},"")})
+                              details=details)
                     identity=json.dumps(["sha256",key,float(a),float(b)])
                     name=hashlib.sha256(identity.encode()).hexdigest()+".mp4"
                     db.execute("INSERT OR IGNORE INTO stream_candidates SELECT ?,?,?,id FROM clips WHERE name=?",

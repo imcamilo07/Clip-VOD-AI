@@ -25,7 +25,7 @@ def measure(task):
     try:
         import referencias
         with contextlib.closing(sqlite3.connect(folder/"clips.sqlite",timeout=60)) as db:
-            # Close the read transaction before lengthy computation.
+            # local_video verifies the content hash before decoding.
             with referencias.local_video(db,digest,folder) as video:
                 source_bytes=video.stat().st_size
                 if stage=="av":
@@ -58,13 +58,19 @@ def run(a):
         db.execute("""CREATE TABLE IF NOT EXISTS batch_log(
             digest TEXT,stage TEXT,config TEXT,elapsed REAL,source_bytes INTEGER,result_bytes INTEGER,
             error TEXT,finished TEXT DEFAULT CURRENT_TIMESTAMP)""")
+        columns={r[1] for r in db.execute("PRAGMA table_info(batch_log)")}
+        for name in ("cpu","workers"):
+            if name not in columns:
+                db.execute(f"ALTER TABLE batch_log ADD COLUMN {name} INTEGER")
         db.commit()
         inventory=[r[0] for r in db.execute("SELECT DISTINCT digest FROM reference_files ORDER BY digest")]
         completed=set(db.execute("SELECT digest,stage,config FROM observations"))
         pending={}
         for stage in dict.fromkeys(a.etapas):
             pending[stage]=[d for d in inventory if (d,stage,configs[stage]) not in completed]
-        chosen=sorted(set().union(*pending.values()))[:a.lote]
+        # Let unseen files advance even if a damaged file repeatedly fails.
+        attempts=dict(db.execute("SELECT digest,count(*) FROM batch_log WHERE error IS NOT NULL GROUP BY digest"))
+        chosen=sorted(set().union(*pending.values()),key=lambda d:(attempts.get(d,0),d))[:a.lote]
         tasks=[(folder,d,stage,configs[stage],a.lang,a.paso,a.modelo) for d in chosen for stage in pending if d in pending[stage]]
         failures=0
         if tasks and not a.estimar:
@@ -76,12 +82,12 @@ def run(a):
                             pending[stage].remove(digest)
                         else:
                             failures+=1
-                        db.execute("""INSERT INTO batch_log(digest,stage,config,elapsed,source_bytes,result_bytes,error)
-                            VALUES(?,?,?,?,?,?,?)""",(digest,stage,config,elapsed,size,len((result or "").encode()),error))
+                        db.execute("""INSERT INTO batch_log(digest,stage,config,elapsed,source_bytes,result_bytes,error,cpu,workers)
+                            VALUES(?,?,?,?,?,?,?,?,?)""",(digest,stage,config,elapsed,size,len((result or "").encode()),error,a.cpu,a.procesos))
                     print(f"{digest[:12]} {stage}: {elapsed:.2f} s {error or 'OK'}",flush=True)
         for stage,remaining in pending.items():
             n,avg,avg_bytes=db.execute("""SELECT count(*),avg(elapsed),avg(result_bytes) FROM batch_log
-                WHERE stage=? AND config=? AND error IS NULL""",(stage,configs[stage])).fetchone()
+                WHERE stage=? AND config=? AND error IS NULL AND cpu=? AND workers=?""",(stage,configs[stage],a.cpu,a.procesos)).fetchone()
             print(json.dumps(dict(etapa=stage,pendientes=len(remaining),n_medido=n,
                                   segundos_worker_estimados=avg*len(remaining) if n else None,
                                   bytes_resultados_estimados=round(avg_bytes*len(remaining)) if n else None,

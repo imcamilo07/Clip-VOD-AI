@@ -9,7 +9,7 @@ apt-get install -y ffmpeg python3-venv
 id clipvod >/dev/null 2>&1 || useradd --system --home-dir /var/lib/clipvod --shell /usr/sbin/nologin clipvod
 install -d -m 0755 /opt/clipvod
 install -d -o clipvod -g clipvod -m 0750 /var/lib/clipvod{,/biblioteca,/autorizados}
-install -m 0644 clips.py kick.py importar.py enlaces.py referencias.py contexto.py editorial.py diagnostico.py informe.py montaje.py revision_escenas.py escenas.html categorias.json deploy/requirements-vm.txt deploy/requirements-asr.txt /opt/clipvod/
+install -m 0644 clips.py kick.py importar.py enlaces.py referencias.py contexto.py editorial.py diagnostico.py informe.py montaje.py estudio.py lotes.py respaldo.py simular.py revision_escenas.py escenas.html categorias.json deploy/requirements-vm.txt deploy/requirements-asr.txt /opt/clipvod/
 install -m 0755 deploy/worker.sh /opt/clipvod/
 python3 -m venv /opt/clipvod/venv
 /opt/clipvod/venv/bin/pip install -r deploy/requirements-vm.txt

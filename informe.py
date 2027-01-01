@@ -39,6 +39,15 @@ def fields(record):
     def visit(node):
         for k,v in node.items():
             key = "".join(editorial.tokens(k.replace("_"," ")))
+            if key=="porcentajesobrevistas" and isinstance(v,(dict,int,float,str)):
+                flat.setdefault(key,v)
+                continue
+            if key=="comentariospopulares" and isinstance(v,list):
+                flat.setdefault("ncomentariospopulares",len(v))
+            if key=="antiguedadaldescargar" and isinstance(v,dict):
+                for unit in ("segundos","dias"):
+                    if unit in v:
+                        flat.setdefault("antiguedad"+unit,v[unit])
             if key in {"comments","comentarios","comentariospopulares","music","sound","audio","porcentajesobrevistas"} and isinstance(v,(dict,list)):
                 continue
             if isinstance(v,dict):
@@ -97,6 +106,7 @@ def snapshot(raw):
     account = first("uniqueid","username","cuenta","autor","author")
     return dict(cuenta=str(account).strip().lower().lstrip("@") if account else None,edad_dias=age,
                 duracion_meta=num(f,"duracionsegundos","durationseconds"),likes=num(f,"diggcount","likes","megusta"),
+                porcentaje_sobre_vistas=f.get("porcentajesobrevistas"),n_comentarios_recogidos=num(f,"ncomentariospopulares"),
                 seguidores=num(f,"seguidoresautor","followercount"),estado_comentarios=first("estadocomentarios"),
                 vistas_hora=num(f,"vistaspromedioporhoradesdepublicacion"),
                 vistas=num(f,"playcount","views","viewcount","visualizaciones","vistas","reproducciones"),
@@ -108,7 +118,7 @@ def exists(db,table):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name=?",(table,)).fetchone() is not None
 
 
-def report(db, annotations=(), role_config=None, asr_config=None):
+def report(db, annotations=(), role_config=None, asr_config=None, metadata_only=False):
     if not exists(db,"reference_files"):
         return []
     manual = {r["id"]:r for r in annotations if r["reviewed"]}
@@ -119,9 +129,9 @@ def report(db, annotations=(), role_config=None, asr_config=None):
             for doc,key,body in db.execute("SELECT member,record_key,record_json FROM reference_links WHERE digest=? ORDER BY source,member,record_key",(digest,)):
                 s=snapshot(json.loads(body))
                 candidates.append((s,doc,key))
-        stats,doc,key = max(candidates,key=lambda entry: (entry[0]["vistas"] is not None,sum(v is not None for v in entry[0].values())),default=(snapshot({}),None,None))
+        stats,doc,key = max(candidates,key=lambda entry: (entry[0]["vistas"] is not None,entry[0]["edad_dias"] is not None,sum(v is not None for v in entry[0].values())),default=(snapshot({}),None,None))
         obs = defaultdict(dict)
-        if exists(db,"observations"):
+        if not metadata_only and exists(db,"observations"):
             for stage,config,result in db.execute("SELECT stage,config,result FROM observations WHERE digest=? ORDER BY config",(digest,)):
                 obs[stage][config]=json.loads(result)
         av = obs["av"].get("v2") or obs["av"].get("v1",{})
@@ -185,10 +195,11 @@ if __name__=="__main__":
     p.add_argument("--anotaciones",type=Path)
     p.add_argument("--roles")
     p.add_argument("--asr")
+    p.add_argument("--solo-metadatos",action="store_true",help="Omitir observaciones audiovisuales ya guardadas")
     args=p.parse_args()
     labels=json.loads(args.anotaciones.read_text()) if args.anotaciones else []
     with clips.database(args.datos) as db:
-        rows=report(db,labels,args.roles,args.asr)
+        rows=report(db,labels,args.roles,args.asr,args.solo_metadatos)
     if not rows:
         p.error("Biblioteca sin referencias")
     args.salida.mkdir(parents=True,exist_ok=True)
@@ -197,6 +208,6 @@ if __name__=="__main__":
         writer=csv.DictWriter(stream,fieldnames=list(rows[0]))
         writer.writeheader()
         for row in rows:
-            writer.writerow({k:json.dumps(v,ensure_ascii=False) if isinstance(v,list) else v for k,v in row.items()})
+            writer.writerow({k:json.dumps(v,ensure_ascii=False) if isinstance(v,(dict,list)) else v for k,v in row.items()})
     (args.salida/"resumen.json").write_text(json.dumps(summary(rows),ensure_ascii=False,indent=2))
     print(f"{len(rows)} contenidos únicos exportados")

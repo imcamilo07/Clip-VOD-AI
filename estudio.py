@@ -1,6 +1,6 @@
 """Estudio descriptivo por metadatos y revisión de vocabulario privado."""
 import argparse
-from collections import Counter, defaultdict
+from collections import defaultdict
 import csv
 import json
 from pathlib import Path
@@ -21,7 +21,7 @@ def describe(rows):
         level="desconocido" if ratio is None else "superior" if ratio>1 else "inferior" if ratio<1 else "mediana"
         for dim,name in [("total","todos"),("duración",band),("rendimiento",level),("cuenta",r["cuenta"]),
                          ("estado comentarios",r["estado_comentarios"])]:
-            groups[dim,name or "desconocido"].append(r)
+            groups[dim,str(name) if name is not None else "desconocido"].append(r)
     result=[]
     for (dim,name),group in sorted(groups.items()):
         for metric in metrics:
@@ -47,7 +47,7 @@ def main():
     args=p.parse_args()
     args.salida.mkdir(parents=True,exist_ok=True)
     with clips.database(args.datos) as db:
-        rows=informe.report(db)
+        rows=informe.report(db,metadata_only=True)
         if not rows:
             p.error("Falta una biblioteca importada")
         stats=describe(rows)
@@ -79,14 +79,20 @@ def main():
             for alias, in db.execute("SELECT alias FROM community_aliases"):
                 kinds[alias]="apodo"
         reviews={r[0]:r for r in db.execute("SELECT * FROM knowledge_reviews")}
+        counts={}
+        if informe.exists(db,"community_topics"):
+            counts.update({r[0]:(r[1],r[2]) for r in db.execute("SELECT term,comments_count,likes FROM community_topics")})
+        if informe.exists(db,"phrase_counts"):
+            counts.update({r[0]:(r[1],None) for r in db.execute("SELECT phrase,n_comments FROM phrase_counts")})
         items=[]
         for term in sorted(kinds.keys() | reviews.keys()):
             review=reviews.get(term)
             items.append(dict(termino=term,tipo=review[1] if review else kinds[term],
                               estado=review[2] if review else "pendiente",nota=review[3] if review else "",
                               sha256=review[4] if review else None,segundo=review[5] if review else None,
+                              n_comentarios=counts.get(term,(None,None))[0],likes=counts.get(term,(None,None))[1],
                               n_referencias=len(evidence[term]),evidencias=" ".join(sorted(evidence[term]))))
-        keys=("termino","tipo","estado","nota","sha256","segundo","n_referencias","evidencias")
+        keys=("termino","tipo","estado","nota","sha256","segundo","n_comentarios","likes","n_referencias","evidencias")
         export(args.salida,"conocimiento",items,keys)
     print(f"{len(rows)} referencias; {len(items)} fichas. Resultados descriptivos.")
 

@@ -20,3 +20,29 @@ class Metadatos(unittest.TestCase):
         self.assertEqual(snapshot({"antiguedad_al_descargar":"12 horas"})["edad_dias"],.5)
         for bad in (-1,"inf","nan",True,None):
             self.assertIsNone(snapshot({"antiguedad_segundos":bad})["edad_dias"])
+
+    def test_restaurar_con_nueva_ruta(self):
+        import sqlite3
+        import tempfile
+        from pathlib import Path
+        import clips
+        import importar
+        import enlaces
+        from respaldo import copy_database
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            media=root/"tanda"
+            media.mkdir()
+            (media/"demo.mp4").write_bytes(b"prueba")
+            (media/"demo.json").write_text('{"autor":"demo","vistas":100}')
+            with clips.database(root) as db:
+                importar.ingest(db,media)
+                enlaces.rebuild(db)
+            copy_database(root/"clips.sqlite",root/"backup.sqlite")
+            new=root/"nueva"
+            media.rename(new)
+            copy_database(root/"backup.sqlite",root/"restaurado.sqlite",{str(media):str(new)})
+            with sqlite3.connect(root/"restaurado.sqlite") as db:
+                for table in ("reference_files","reference_links","reference_documents"):
+                    self.assertEqual(db.execute(f"SELECT DISTINCT source FROM {table}").fetchall(),[(str(new),)])
+                self.assertEqual(db.execute("SELECT count(digest) FROM reference_links").fetchone()[0],1)

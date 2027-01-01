@@ -43,6 +43,8 @@ def community(db):
     db.execute("""CREATE TABLE IF NOT EXISTS community_comentions(
         digest TEXT, first_name TEXT, second_name TEXT, PRIMARY KEY(digest,first_name,second_name))""")
     db.execute("CREATE TABLE IF NOT EXISTS phrase_evidence(phrase TEXT,digest TEXT,PRIMARY KEY(phrase,digest))")
+    db.execute("CREATE TABLE IF NOT EXISTS phrase_counts(phrase TEXT PRIMARY KEY,n_comments INTEGER)")
+    db.execute("DELETE FROM phrase_counts")
     db.execute("DELETE FROM phrase_evidence")
     db.execute("DELETE FROM community_comentions")
     db.execute("DELETE FROM community_evidence")
@@ -51,6 +53,7 @@ def community(db):
     seen = set()
     pairs = set()
     phrases = {}
+    phrase_counts=Counter()
     for digest, member, body in db.execute("SELECT digest,member,record_json FROM reference_links WHERE digest IS NOT NULL"):
         data = json.loads(body)
         items = data if isinstance(data,list) and re.search(r'comment|comentario',member,re.I) else comment_items(data)
@@ -72,11 +75,15 @@ def community(db):
                 weight = 0
             terms = {t for t in tokens(re.sub(r"@\w+|https?://\S+", "", text)) if len(t)>=4 and t not in STOP}
             words=tokens(re.sub(r"@\w+|https?://\S+", "", text))
+            comment_phrases=set()
             for width in (2,3):
                 for i in range(len(words)-width+1):
                     phrase=words[i:i+width]
                     if any(w in terms for w in phrase):
-                        phrases.setdefault(" ".join(phrase),set()).add(digest)
+                        comment_phrases.add(" ".join(phrase))
+            phrase_counts.update(comment_phrases)
+            for phrase in comment_phrases:
+                phrases.setdefault(phrase,set()).add(digest)
             mentioned = sorted({ALIASES[t] for t in terms if t in ALIASES})
             pairs.update((digest,a,b) for a,b in combinations(mentioned,2))
             if LAUGHTER.search(text):
@@ -85,6 +92,7 @@ def community(db):
                 docs.setdefault(term,set()).add(digest)
                 counts[term] += 1
                 likes[term] += weight
+    db.executemany("INSERT INTO phrase_counts VALUES(?,?)",((p,phrase_counts[p]) for p,ds in phrases.items() if len(ds)>=2))
     db.executemany("INSERT INTO phrase_evidence VALUES(?,?)",((p,d) for p,ds in phrases.items() if len(ds)>=2 for d in ds))
     db.executemany("INSERT INTO community_comentions VALUES(?,?,?)",sorted(pairs))
     db.executemany("INSERT INTO community_topics VALUES(?,?,?,?)",
