@@ -1,0 +1,23 @@
+<!doctype html><html lang="es"><meta charset="utf-8"><title>Revisión de escenas</title>
+<style>body{max-width:850px;margin:2rem auto;padding:1rem;font:17px system-ui}video{width:100%;max-height:420px;background:#171717}img{width:43%;max-height:220px;object-fit:contain}button,select,input{padding:.45rem;margin:.25rem}li{margin:.4rem}</style>
+<h1>Revisión de escenas</h1><select id="ref" aria-label="Referencia"></select>
+<video id="vid" controls preload="metadata"></video>
+<p>Reproduce el vídeo completo y marca también los cortes omitidos. Para clasificar una detección, selecciona su instante en la lista.</p>
+<div id="events"></div><input id="sec" type="number" min="0" step=".01" aria-label="Segundo"><button id="now">Usar posición del vídeo</button>
+<select id="kind" aria-label="Etiqueta"><option>corte</option><option>cámara</option><option>zoom</option><option>movimiento de protagonista</option><option>reacción grupal</option><option>incierto</option></select>
+<button id="save">Guardar marca</button><ul id="marks"></ul><label><input id="done" type="checkbox">Revisé el vídeo completo</label>
+<p><button id="download">Descargar anotaciones JSON</button></p>
+<script>
+const catalog=/*CATALOG*/[];
+const drafts=catalog.map(c=>{const key='clipvod-scenes-v1-'+c.id;try{return JSON.parse(localStorage.getItem(key))||{id:c.id,labels:[],reviewed:false}}catch{return {id:c.id,labels:[],reviewed:false}}});
+const el=id=>document.getElementById(id), ix=()=>Number(el('ref').value), cur=()=>drafts[ix()];
+function persist(){try{localStorage.setItem('clipvod-scenes-v1-'+cur().id,JSON.stringify(cur()))}catch{}}
+function paint(){const r=cur();el('marks').replaceChildren();r.labels.forEach((e,i)=>{const li=document.createElement('li');li.textContent=e.time+' s · '+e.type;const b=document.createElement('button');b.textContent='Quitar';b.onclick=()=>{r.labels.splice(i,1);persist();paint()};li.append(b);el('marks').append(li)});el('done').checked=r.reviewed}
+function openRef(){const c=catalog[ix()];el('vid').src=c.id+'.mp4';el('events').replaceChildren();el('sec').value=0;
+c.events.forEach((e,i)=>{const div=document.createElement('div');const b=document.createElement('button');b.textContent=e.t+' s · '+e.hint;b.onclick=()=>{el('sec').value=e.t;el('vid').currentTime=e.t};div.append(b,document.createElement('br'));for(const tag of ['antes','despues']){const img=new Image();img.alt=tag;img.src=c.id+'-'+i+'-'+tag+'.jpg';div.append(img)}el('events').append(div)});paint()}
+catalog.forEach((c,i)=>el('ref').add(new Option(c.id.slice(0,12)+' · '+c.duration.toFixed(1)+' s',i)));
+el('ref').onchange=openRef;el('now').onclick=()=>el('sec').value=el('vid').currentTime.toFixed(2);
+el('save').onclick=()=>{const t=el('sec').valueAsNumber;if(!Number.isFinite(t)||t<0||t>catalog[ix()].duration)return;cur().labels=cur().labels.filter(e=>e.time!==t||e.type!==el('kind').value);cur().labels.push({time:t,type:el('kind').value});persist();paint()};
+el('done').onchange=()=>{cur().reviewed=el('done').checked;persist()};
+el('download').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(drafts,null,2)],{type:'application/json'}));a.download='anotaciones.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)};if(catalog.length)openRef();
+</script></html>
