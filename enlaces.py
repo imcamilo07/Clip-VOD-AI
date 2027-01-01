@@ -44,6 +44,21 @@ def rebuild(db):
         data = json.loads(body) if p.suffix.lower() == ".json" else None
         # A list of comments in a named sidecar belongs to one video.
         entries = [("", data)] if sidecar and isinstance(data, list) else records(data)
+        if p.name.casefold() == "clipvod-v3.json" and isinstance(data, dict) and all(isinstance(items, list) and key.isdigit() for key, items in data.items()):
+            for publication, items in data.items():
+                for index, record in enumerate(items):
+                    video = record.get("video") if isinstance(record, dict) else None
+                    match = re.fullmatch(r"videos/([a-fA-F0-9]{64})\.mp4", video or "") if isinstance(video, str) else None
+                    digest = match[1].lower() if match else None
+                    found = paths[source, str(PurePosixPath(video).with_suffix("")).casefold()] if match else set()
+                    if match:
+                        found = found | paths[source, str(p.parent / PurePosixPath(video).with_suffix("")).casefold()]
+                    verified = digest if digest and found == {digest} else None
+                    db.execute("INSERT INTO reference_links VALUES(?,?,?,?,?,?)",
+                               (source, member, f"{publication}/{index}", verified,
+                                "v3: ruta y SHA-256" if verified else "v3: revisar ruta o contenido",
+                                json.dumps(record, ensure_ascii=False)))
+            continue
         for key, record in entries:
             evidence = []
             if key == "" and sidecar:
