@@ -32,12 +32,12 @@ def probe(path):
     return float(metadata["format"]["duration"]), any(s["codec_type"] == "audio" for s in streams)
 
 
-def features(path, duration, audio):
+def features(path, duration, audio, offset=0):
     # One row per second. Decode incrementally to bound memory on long broadcasts.
     rows = np.zeros((math.ceil(duration), 4))
     def decode(options, size):
-        with subprocess.Popen(["ffmpeg", "-v", "error", "-nostdin", "-i", str(path),
-                               *options, "pipe:1"], stdout=subprocess.PIPE) as proc:
+        with subprocess.Popen(["ffmpeg", "-v", "error", "-nostdin", "-ss", str(offset), "-i", str(path),
+                               "-t", str(duration), *options, "pipe:1"], stdout=subprocess.PIPE) as proc:
             while block := proc.stdout.read(size):
                 yield block
             if proc.wait():
@@ -59,7 +59,7 @@ def features(path, duration, audio):
     return rows
 
 
-def select(rows, duration, length, count):
+def ranked_ranges(rows, duration, length, count, minimum=0):
     width = min(length, duration)
     last = duration - width
     starts = sorted(set([*range(0, math.ceil(last), max(1, length // 4)), last]))
@@ -70,20 +70,29 @@ def select(rows, duration, length, count):
     activity = vectors[:, [1, 2]]
     active = ((activity - activity.min(axis=0)) / np.maximum(np.ptp(activity, axis=0), 1)).mean(axis=1)
     selected = []
-    for i in np.argsort(-(rarity + .35 * active), kind="stable"):
+    scores = (rarity + .35 * active) / 1.35
+    for i in np.argsort(-scores, kind="stable"):
+        if scores[i] < minimum:
+            break
         start = starts[i]
-        if all(start + width <= a or start >= b for a, b in selected):
-            selected.append((start, start + width))
+        if all(start + width <= a or start >= b for a, b, _ in selected):
+            selected.append((start, start + width, float(scores[i])))
             if len(selected) == count:
                 break
     return sorted(selected)
 
 
-def preview(source, target, start, end):
-    with tempfile.NamedTemporaryFile(dir=target.parent, suffix=".mp4") as tmp:
+def select(rows, duration, length, count):
+    return [(a, b) for a, b, _ in ranked_ranges(rows, duration, length, count)]
+
+
+def preview(source, target, start, end, vertical=False):
+    layout = ("scale=720:1280:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+              "pad=720:1280:(ow-iw)/2:(oh-ih)/2,setsar=1" if vertical else "scale=trunc(iw/2)*2:trunc(ih/2)*2")
+    with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".clipvod-render-", suffix=".mp4") as tmp:
         run("ffmpeg", "-v", "error", "-nostdin", "-y", "-ss", str(start), "-i", str(source),
             "-t", str(end - start), "-map", "0:v:0", "-map", "0:a:0?", "-vf",
-            "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            layout, "-c:v", "libx264", "-pix_fmt", "yuv420p",
             "-preset", "veryfast", "-c:a", "aac", "-movflags", "+faststart", tmp.name)
         # Keep the temp name for its context manager while publishing atomically.
         os.link(tmp.name, target)
@@ -96,13 +105,18 @@ def database(folder):
         db.executescript("""
           CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY, auto INTEGER NOT NULL);
           INSERT OR IGNORE INTO settings VALUES (1,0);
+          CREATE TABLE IF NOT EXISTS review_policy(id INTEGER PRIMARY KEY, threshold REAL NOT NULL);
+          INSERT OR IGNORE INTO review_policy VALUES(1,0.60);
+          CREATE TABLE IF NOT EXISTS decisions(id INTEGER PRIMARY KEY, clip INTEGER,
+              previous TEXT, current TEXT, changed TEXT DEFAULT CURRENT_TIMESTAMP);
+          CREATE TABLE IF NOT EXISTS revisions(parent INTEGER, child INTEGER UNIQUE);
           CREATE TABLE IF NOT EXISTS clips(id INTEGER PRIMARY KEY, source TEXT, name TEXT UNIQUE,
               start REAL, end REAL, state TEXT);
         """)
         yield db
 
 
-def add(folder, source, ranges, content_digest=None):
+def add(folder, source, ranges, content_digest=None, scores=None):
     source = source.resolve()
     stat = source.stat()
     source_key = ["sha256", content_digest] if content_digest else [str(source), stat.st_size, stat.st_mtime_ns]
@@ -117,8 +131,9 @@ def add(folder, source, ranges, content_digest=None):
                 pass
         with database(folder) as db:
             db.execute("""INSERT OR IGNORE INTO clips(source,name,start,end,state)
-                SELECT ?,?,?,?,CASE auto WHEN 1 THEN 'aprobado' ELSE 'pendiente' END FROM settings""",
-                       (source.name, name, start, end))
+                SELECT ?,?,?,?,CASE WHEN auto=1 OR (auto=2 AND ? >= (SELECT threshold FROM review_policy))
+                THEN 'aprobado' ELSE 'pendiente' END FROM settings""",
+                       (source.name, name, start, end, (scores or {}).get((start, end))))
 
 
 def panel(db, token):
@@ -128,8 +143,14 @@ def panel(db, token):
         return (f'<form method="post"><input type="hidden" name="token" value="{token}">{inputs}'
                 + "".join(f'<button name="action" value="{v}">{label}</button>' for v,label in buttons)
                 + "</form>")
-    body = '<h1>Revisión de clips</h1><p>Aprobación de nuevos clips: <b>' + ('automática' if auto else 'manual') + '</b></p>'
-    body += form({}, [('manual' if auto else 'auto', 'Pasar a revisión manual' if auto else 'Activar aprobación automática')])
+    modes = [('manual', 'Manual'), ('auto', 'Automática'), ('semi', 'Semiautomática')]
+    threshold = db.execute("SELECT threshold FROM review_policy").fetchone()[0]
+    body = f'<h1>Revisión de clips</h1><p>Aprobación de nuevos clips: <b>{modes[auto][1]}</b></p>'
+    body += form({}, [mode for i, mode in enumerate(modes) if i != auto])
+    body += (f'<form method="post"><input type="hidden" name="token" value="{token}">'
+             '<label>Umbral audiovisual para el modo semiautomático '
+             f'<input name="threshold" type="number" min="0" max="1" step="0.01" value="{threshold}"></label>'
+             '<button name="action" value="threshold">Guardar umbral</button></form>')
     for state, title in [('pendiente','Pendientes'), ('aprobado','Aprobados'), ('descartado','Descartados')]:
         body += f'<h2>{title}</h2>'
         clips = db.execute('SELECT * FROM clips WHERE state=? ORDER BY id DESC',(state,)).fetchall()
@@ -143,12 +164,34 @@ def panel(db, token):
             body += form({'id':key}, buttons)
             if state == 'aprobado':
                 body += f'<a download="clip-{key}.mp4" href="/video/{key}">Guardar MP4</a>'
-            body += '</article>'
+            length = clip["end"] - clip["start"]
+            body += (f'<details><summary>Editar copia</summary><form method="post">'
+                     f'<input type="hidden" name="token" value="{token}"><input type="hidden" name="id" value="{key}">'
+                     f'<label>Desde (s) <input type="number" name="start" step="any" value="0" min="0"></label>'
+                     f'<label>Hasta (s) <input type="number" name="end" step="any" value="{length}" max="{length}"></label>'
+                     '<label><input type="checkbox" name="vertical" value="1">Vertical 9:16 con plano completo</label>'
+                     '<button name="action" value="edit">Crear versión pendiente</button></form></details></article>')
+
     return ('<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
             '<title>Revisión de clips</title><style>body{max-width:760px;margin:3rem auto;padding:0 1rem;'
             'font:17px system-ui;color:#163030;background:#f4f7f4}article{background:white;padding:1rem;'
             'margin:1rem 0;border-radius:12px}video{width:100%;max-height:420px;background:#152120}'
             'button,a{font:inherit;margin:.5rem .5rem .5rem 0;padding:.4rem;cursor:pointer}</style>' + body + '</html>').encode()
+
+
+def edit_copy(db, folder, row, start, end, vertical):
+    if not 0 <= start < end <= row['end'] - row['start']:
+        raise ValueError("Intervalo fuera del clip")
+    key = json.dumps(["edit-v1", row["name"], start, end, vertical])
+    name = hashlib.sha256(key.encode()).hexdigest() + ".mp4"
+    if not (folder / name).exists():
+        try:
+            preview(folder / row["name"], folder / name, start, end, vertical)
+        except FileExistsError:
+            pass
+    db.execute("""INSERT OR IGNORE INTO clips(source,name,start,end,state) VALUES(?,?,?,?,'pendiente')""",
+               (row["source"], name, row["start"] + start, row["start"] + end))
+    db.execute("INSERT OR IGNORE INTO revisions SELECT ?,id FROM clips WHERE name=?", (row["id"], name))
 
 
 class Review(BaseHTTPRequestHandler):
@@ -191,9 +234,31 @@ class Review(BaseHTTPRequestHandler):
             return self.send_error(403)
         action = data.get('action',[''])[0]
         with database(self.folder) as db:
-            if action in ('auto','manual'):
-                db.execute('UPDATE settings SET auto=?',(action == 'auto',))
+            if action in ('auto','manual','semi'):
+                db.execute('UPDATE settings SET auto=?',({'manual':0,'auto':1,'semi':2}[action],))
+            elif action == 'threshold':
+                try:
+                    threshold = float(data.get('threshold', [''])[0])
+                    if not 0 <= threshold <= 1:
+                        raise ValueError
+                except ValueError:
+                    return self.send_error(400)
+                db.execute('UPDATE review_policy SET threshold=?', (threshold,))
+            elif action == 'edit':
+                row = db.execute('SELECT * FROM clips WHERE id=?', (data.get('id',[''])[0],)).fetchone()
+                if not row:
+                    return self.send_error(404)
+                try:
+                    edit_copy(db, self.folder, row, float(data.get('start',[''])[0]),
+                              float(data.get('end',[''])[0]), data.get('vertical') == ['1'])
+                except ValueError:
+                    return self.send_error(400)
+                except (OSError, subprocess.CalledProcessError):
+                    return self.send_error(500)
             elif action in ('aprobado','descartado','pendiente'):
+                db.execute("""INSERT INTO decisions(clip,previous,current)
+                            SELECT id,state,? FROM clips WHERE id=? AND state<>?""",
+                           (action, data.get('id',[''])[0], action))
                 if not db.execute('UPDATE clips SET state=? WHERE id=?',(action,data.get('id',[''])[0])).rowcount:
                     return self.send_error(404)
             else:
@@ -229,15 +294,18 @@ def main():
     duration, audio = probe(args.vod)
     if not math.isfinite(duration) or duration <= 0:
         parser.error('El VOD necesita una duración válida.')
+    scores = {}
     if args.command == 'analizar':
         if min(args.cantidad,args.duracion) < 1:
             parser.error('La cantidad y la duración deben ser positivas.')
-        ranges = select(features(args.vod,duration,audio),duration,args.duracion,args.cantidad)
+        ranked = ranked_ranges(features(args.vod,duration,audio),duration,args.duracion,args.cantidad)
+        scores = {(a, b): score for a, b, score in ranked}
+        ranges = list(scores)
     else:
         if not 0 <= args.inicio < args.fin <= duration:
             parser.error('Comprueba el inicio y el fin del clip en segundos.')
         ranges = [(args.inicio,args.fin)]
-    add(folder,args.vod,ranges)
+    add(folder,args.vod,ranges,scores=scores)
     print(f'{len(ranges)} fragmento(s) disponibles en el panel de revisión.')
 
 

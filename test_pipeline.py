@@ -11,6 +11,8 @@ from unittest.mock import patch
 from uuid import UUID
 import zipfile
 
+import numpy as np
+
 import clips
 import kick
 
@@ -54,6 +56,45 @@ class Pipeline(unittest.TestCase):
                 self.assertEqual([r[0] for r in db.execute("SELECT state FROM clips")], ["descartado"])
                 for table, count in [("transmissions", 1), ("recordings", 2), ("processed_media", 1)]:
                     self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], count)
+
+    def test_resume_from_committed_block(self):
+        with clips.database(self.root) as db:
+            kick.schema(db)
+            def interrupted(path, length, audio, offset):
+                if offset:
+                    raise ValueError("interrupción de prueba")
+                return np.ones((int(length), 4))
+            with patch.object(clips, "features", side_effect=interrupted):
+                with self.assertRaises(ValueError):
+                    kick.resumable_features(db, Path("demo"), "digest", 5, False, 3)
+        with clips.database(self.root) as db:
+            with patch.object(clips, "features", return_value=np.zeros((3, 4))) as decode:
+                rows = kick.resumable_features(db, Path("demo"), "digest", 5, False, 3)
+                decode.assert_called_once_with(Path("demo"), 3, False, 2)
+            self.assertEqual(rows.shape, (5, 4))
+            self.assertEqual(rows[:, 0].tolist(), [1, 1, 1, 0, 0])
+
+    def test_live_segment_and_vertical_revision(self):
+        inbox = self.root / "in"
+        session = inbox / str(UUID(int=1))
+        session.mkdir(parents=True)
+        source = session / "60.mp4"
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
+                        "testsrc2=size=128x72:rate=12:duration=3", str(source)], check=True)
+        with clips.database(self.root) as db:
+            db.execute("UPDATE settings SET auto=2")
+            db.execute("UPDATE review_policy SET threshold=0")
+        self.assertTrue(kick.cycle(self.root, inbox, discover=False))
+        with clips.database(self.root) as db:
+            row = db.execute("SELECT * FROM clips").fetchone()
+            self.assertEqual(row["state"], "aprobado")
+            self.assertEqual(db.execute("SELECT start_second FROM segments").fetchone()[0], 60)
+            clips.edit_copy(db, self.root, row, 1, 2, True)
+            edited = db.execute("SELECT * FROM clips WHERE state='pendiente'").fetchone()
+            info = json.loads(clips.run("ffprobe", "-v", "error", "-show_streams", "-of", "json",
+                                        str(self.root / edited["name"])))["streams"][0]
+            self.assertEqual((info["width"], info["height"], info["codec_name"]), (720, 1280, "h264"))
+            self.assertAlmostEqual(float(info["duration"]), 1.0, places=2)
 
     def test_importer_rollback_and_duplicates(self):
         archives = []

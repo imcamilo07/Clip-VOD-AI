@@ -16,6 +16,8 @@ from urllib.parse import urlencode, urljoin, urlsplit
 from urllib.request import Request, urlopen
 from uuid import UUID
 
+import numpy as np
+
 import clips
 
 CHANNEL = "westcol"
@@ -75,6 +77,11 @@ def schema(db):
             id TEXT PRIMARY KEY, digest TEXT);
         CREATE TABLE IF NOT EXISTS processed_media (
             digest TEXT PRIMARY KEY, path TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS segments(
+            transmission TEXT, start_second INTEGER, digest TEXT NOT NULL,
+            PRIMARY KEY(transmission,start_second));
+        CREATE TABLE IF NOT EXISTS feature_blocks_v1(
+            digest TEXT, offset INTEGER, data BLOB NOT NULL, PRIMARY KEY(digest,offset));
         CREATE TABLE IF NOT EXISTS input_cache (
             path TEXT PRIMARY KEY, signature TEXT NOT NULL, digest TEXT NOT NULL);
     """)
@@ -108,17 +115,50 @@ def listing(db):
     return f"{len(parser.ids)} enlaces de VOD en la página de Westcol."
 
 
+def resumable_features(db, source, digest, duration, audio, block_seconds=300):
+    blocks = []
+    for offset in range(0, math.ceil(duration), block_seconds):
+        length = min(block_seconds, duration - offset)
+        row = db.execute("SELECT data FROM feature_blocks_v1 WHERE digest=? AND offset=?",
+                         (digest, offset)).fetchone()
+        if row:
+            block = np.frombuffer(row[0], dtype="<f8").reshape(-1, 4)
+        else:
+            # Include the previous frame to retain motion at chunk boundaries.
+            overlap = min(offset, 1)
+            block = clips.features(source, length + overlap, audio, offset - overlap)[overlap:]
+            db.execute("INSERT INTO feature_blocks_v1 VALUES(?,?,?)",
+                       (digest, offset, block.astype("<f8").tobytes()))
+            db.commit()
+            print(f"{source.name}: {offset + length:g}/{duration:g} s analizados", flush=True)
+        blocks.append(block)
+    return np.concatenate(blocks)
+
+
+def sources(inbox):
+    for source in sorted(inbox.iterdir()):
+        if source.is_file() and source.suffix.lower() in MEDIA:
+            try:
+                key = str(UUID(source.stem))
+            except ValueError:
+                continue
+            yield source, key, None
+        elif source.is_dir():
+            try:
+                session = str(UUID(source.name))
+            except ValueError:
+                continue
+            for part in sorted(source.iterdir()):
+                if (part.is_file() and part.suffix.lower() in MEDIA
+                        and re.fullmatch(r"[0-9]{1,12}", part.stem)):
+                    yield part, session, int(part.stem)
+
+
 def process(db, folder, inbox):
     if not inbox.is_dir():
         raise ValueError(f"No existe la carpeta de grabaciones autorizadas: {inbox}")
     errors = []
-    for source in sorted(inbox.iterdir()):
-        if not source.is_file() or source.suffix.lower() not in MEDIA:
-            continue
-        try:
-            key = str(UUID(source.stem))
-        except ValueError:
-            continue
+    for source, key, second in sources(inbox):
         try:
             source = source.absolute()
             stat = source.stat()
@@ -129,19 +169,33 @@ def process(db, folder, inbox):
                 continue
             with source.open("rb") as f:
                 digest = file_digest(f)
-            previous = db.execute("SELECT digest FROM recordings WHERE id=?", (key,)).fetchone()
+            if second is None:
+                previous = db.execute("SELECT digest FROM recordings WHERE id=?", (key,)).fetchone()
+            else:
+                previous = db.execute("SELECT digest FROM segments WHERE transmission=? AND start_second=?",
+                                      (key, second)).fetchone()
             if previous and previous[0] and previous[0] != digest:
                 raise ValueError("el mismo ID ya identifica otro contenido")
             if not db.execute("SELECT 1 FROM processed_media WHERE digest=?", (digest,)).fetchone():
                 duration, audio = clips.probe(source)
                 if not math.isfinite(duration) or duration <= 0:
                     raise ValueError("duración inválida")
-                rows = clips.features(source, duration, audio)
-                ranges = clips.select(rows, duration, length=30, count=5)
-                clips.add(folder, source, ranges, content_digest=digest)
+                rows = resumable_features(db, source, digest, duration, audio)
+                minimum = os.getenv("CLIP_MIN_SCORE")
+                threshold = float(minimum) if minimum else 0
+                if not 0 <= threshold <= 1:
+                    raise ValueError("CLIP_MIN_SCORE debe estar entre 0 y 1")
+                ranked = clips.ranked_ranges(rows, duration, length=30, count=None if minimum else 5,
+                                             minimum=threshold)
+                scores = {(start, end): score for start, end, score in ranked}
+                clips.add(folder, source, scores, content_digest=digest, scores=scores)
+                db.execute("DELETE FROM feature_blocks_v1 WHERE digest=?", (digest,))
                 db.execute("INSERT INTO processed_media VALUES(?,?)", (digest, str(source)))
-            db.execute("""INSERT INTO recordings VALUES(?,?) ON CONFLICT(id)
-                          DO UPDATE SET digest=excluded.digest""", (key, digest))
+            if second is None:
+                db.execute("""INSERT INTO recordings VALUES(?,?) ON CONFLICT(id)
+                              DO UPDATE SET digest=excluded.digest""", (key, digest))
+            else:
+                db.execute("INSERT OR IGNORE INTO segments VALUES(?,?,?)", (key, second, digest))
             db.execute("INSERT OR REPLACE INTO input_cache VALUES(?,?,?)", (str(source), signature, digest))
             db.commit()
         except (OSError, ValueError, subprocess.CalledProcessError) as exc:
@@ -193,6 +247,8 @@ def main():
             schema(db)
             for row in db.execute("SELECT started,title FROM transmissions ORDER BY started DESC"):
                 print(f"Directo observado {row[0]}  {row[1]}")
+            for session, start in db.execute("SELECT transmission,start_second FROM segments ORDER BY 1,2"):
+                print(f"Directo {session}: segmento procesado desde {start} s")
             for key, digest in db.execute("SELECT id,digest FROM recordings ORDER BY id"):
                 status = "procesada" if digest else "esperando copia autorizada"
                 print(f"{VIDEOS}/{key}  {status}")

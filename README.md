@@ -58,3 +58,7 @@ La estructura del ZIP real sigue sin verificarse. El importador conserva los doc
 Ejecuta `python -m unittest -v` para probar la detección con respuestas de Kick simuladas, la entrega al selector con un vídeo sintético, la revisión manual, la deduplicación y el rollback del importador.
 
 Para iniciar la VM, instalar los servicios y abrir el panel por SSH, consulta [la guía de Google Cloud](GOOGLE_CLOUD.md). El [contexto](PROJECT_CONTEXT.md) y la [hoja de ruta](ROADMAP.md) conservan las decisiones del proyecto.
+
+El worker guarda los rasgos por bloques de cinco minutos en SQLite. Tras una interrupción recupera los bloques completos y repite el bloque en curso. Elimina el caché al completar el archivo. Para seleccionar todos los intervalos sin solapamiento por encima de un mínimo, configura CLIP_MIN_SCORE entre 0 y 1. La puntuación combina rareza audiovisual y actividad dentro de esa grabación, y necesita calibración con referencias reales.
+
+En el panel puedes seleccionar aprobación manual, automática o semiautomática. En la última, el umbral decide si un candidato puntuado pasa a aprobados. Los cortes marcados sin puntuación quedan pendientes en ese modo. «Editar copia» acorta un clip y opcionalmente lo exporta con el plano completo en vertical 720×1280; guarda la versión para revisión y mantiene el original. Las decisiones humanas y la relación entre versiones quedan en SQLite.
