@@ -15,7 +15,8 @@ import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from contexto import reference_length, speech_intervals, preserve_speech
+import editorial
+from contexto import reference_length, speech_segments, preserve_speech
 
 import numpy as np
 from sklearn.ensemble import IsolationForest
@@ -61,7 +62,7 @@ def features(path, duration, audio, offset=0):
     return rows
 
 
-def ranked_ranges(rows, duration, length, count, minimum=0):
+def ranked_ranges(rows, duration, length, count, minimum=0, segments=(), terms=frozenset(), details=None):
     width = min(length, duration)
     last = duration - width
     starts = sorted(set([*range(0, math.ceil(last), max(1, length // 4)), last]))
@@ -73,6 +74,20 @@ def ranked_ranges(rows, duration, length, count, minimum=0):
     active = ((activity - activity.min(axis=0)) / np.maximum(np.ptp(activity, axis=0), 1)).mean(axis=1)
     selected = []
     scores = (rarity + .35 * active) / 1.35
+    if segments:
+        cursor = 0
+        active_segments = []
+        for i,start in enumerate(starts):
+            active_segments = [s for s in active_segments if s["end"] > start]
+            while cursor < len(segments) and segments[cursor]["start"] < start+width:
+                if segments[cursor]["end"] > start:
+                    active_segments.append(segments[cursor])
+                cursor += 1
+            audio = windows[i][:,2]
+            reaction = float((audio.max()-audio.mean()) / max(1,audio.max()))
+            scores[i], metrics, caption = editorial.signals(start,start+width,active_segments,terms,scores[i],reaction)
+            if details is not None:
+                details[start,start+width] = (metrics,caption)
     for i in np.argsort(-scores, kind="stable"):
         if scores[i] < minimum:
             break
@@ -82,6 +97,18 @@ def ranked_ranges(rows, duration, length, count, minimum=0):
             if len(selected) == count:
                 break
     return sorted(selected)
+
+
+def candidate_batch(db, source, rows, duration, length, count, minimum, contextual):
+    details = {}
+    segments = speech_segments(source.with_suffix(".asr.json"),duration) if contextual else []
+    if contextual:
+        length = reference_length(db,length)
+    ranked = ranked_ranges(rows,duration,length,count,minimum,segments,editorial.topics(db) if segments else set(),details)
+    adjusted = preserve_speech(ranked,[(s["start"],s["end"]) for s in segments],duration)
+    final_details = {(a,b):details.get((old_a,old_b),({"audiovisual":score},""))
+                     for (a,b,score),(old_a,old_b,_) in zip(adjusted,ranked)}
+    return {(a,b):score for a,b,score in adjusted}, final_details
 
 
 def select(rows, duration, length, count):
@@ -111,14 +138,21 @@ def database(folder):
           INSERT OR IGNORE INTO review_policy VALUES(1,0.60);
           CREATE TABLE IF NOT EXISTS decisions(id INTEGER PRIMARY KEY, clip INTEGER,
               previous TEXT, current TEXT, changed TEXT DEFAULT CURRENT_TIMESTAMP);
+          CREATE TABLE IF NOT EXISTS candidate_evidence(clip INTEGER PRIMARY KEY, score REAL, signals TEXT, caption TEXT);
           CREATE TABLE IF NOT EXISTS revisions(parent INTEGER, child INTEGER UNIQUE);
           CREATE TABLE IF NOT EXISTS clips(id INTEGER PRIMARY KEY, source TEXT, name TEXT UNIQUE,
               start REAL, end REAL, state TEXT);
         """)
+        db.execute("""CREATE VIEW IF NOT EXISTS review_examples AS
+            SELECT d.id AS decision_id,d.clip,d.previous,d.current,d.changed,c.start,c.end,
+                   r.parent AS original_clip,c.start-p.start AS start_adjustment,c.end-p.end AS end_adjustment,
+                   e.score,e.signals,e.caption FROM decisions d JOIN clips c ON c.id=d.clip
+                   LEFT JOIN revisions r ON r.child=c.id LEFT JOIN clips p ON p.id=r.parent
+                   LEFT JOIN candidate_evidence e ON e.clip=coalesce(r.parent,c.id)""")
         yield db
 
 
-def add(folder, source, ranges, content_digest=None, scores=None):
+def add(folder, source, ranges, content_digest=None, scores=None, details=None):
     source = source.resolve()
     stat = source.stat()
     source_key = ["sha256", content_digest] if content_digest else [str(source), stat.st_size, stat.st_mtime_ns]
@@ -136,6 +170,10 @@ def add(folder, source, ranges, content_digest=None, scores=None):
                 SELECT ?,?,?,?,CASE WHEN auto=1 OR (auto=2 AND ? >= (SELECT threshold FROM review_policy))
                 THEN 'aprobado' ELSE 'pendiente' END FROM settings""",
                        (source.name, name, start, end, (scores or {}).get((start, end))))
+            if details and (start,end) in details:
+                metrics,caption = details[start,end]
+                db.execute("""INSERT OR IGNORE INTO candidate_evidence SELECT id,?,?,? FROM clips WHERE name=?""",
+                           (scores[start,end],json.dumps(metrics),caption,name))
 
 
 def panel(db, token):
@@ -162,6 +200,11 @@ def panel(db, token):
             key = clip['id']
             body += (f'<article><h3>{html.escape(clip["source"])}</h3><p>{clip["start"]:.1f}–{clip["end"]:.1f} s</p>'
                      f'<video controls preload="none" src="/video/{key}"></video>')
+            evidence = db.execute("SELECT score,caption FROM candidate_evidence WHERE clip=?", (key,)).fetchone()
+            if evidence:
+                body += f'<p>Puntuación: {evidence["score"]:.2f}</p>'
+                if evidence["caption"]:
+                    body += f'<p>Texto sugerido: {html.escape(evidence["caption"])}</p>'
             buttons = [(v,label) for v,label in [('aprobado','Aprobar'),('descartado','Descartar'),('pendiente','Revisar después')] if v != state]
             body += form({'id':key}, buttons)
             if state == 'aprobado':
@@ -297,24 +340,19 @@ def main():
     duration, audio = probe(args.vod)
     if not math.isfinite(duration) or duration <= 0:
         parser.error('El VOD necesita una duración válida.')
-    scores = {}
+    scores, details = {}, {}
     if args.command == 'analizar':
         if min(args.cantidad,args.duracion) < 1:
             parser.error('La cantidad y la duración deben ser positivas.')
-        length = args.duracion
-        if args.contexto:
-            with database(folder) as db:
-                length = reference_length(db, length)
-        ranked = ranked_ranges(features(args.vod,duration,audio),duration,length,args.cantidad)
-        if args.contexto:
-            ranked = preserve_speech(ranked, speech_intervals(args.vod.with_suffix(".asr.json"), duration), duration)
-        scores = {(a, b): score for a, b, score in ranked}
+        rows = features(args.vod,duration,audio)
+        with database(folder) as db:
+            scores, details = candidate_batch(db,args.vod,rows,duration,args.duracion,args.cantidad,0,args.contexto)
         ranges = list(scores)
     else:
         if not 0 <= args.inicio < args.fin <= duration:
             parser.error('Comprueba el inicio y el fin del clip en segundos.')
         ranges = [(args.inicio,args.fin)]
-    add(folder,args.vod,ranges,scores=scores)
+    add(folder,args.vod,ranges,scores=scores,details=details)
     print(f'{len(ranges)} fragmento(s) disponibles en el panel de revisión.')
 
 

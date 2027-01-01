@@ -12,7 +12,7 @@ def reference_length(db, default):
     return default
 
 
-def speech_intervals(path, duration):
+def speech_segments(path, duration):
     if not path.is_file():
         return []
     data = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -24,8 +24,8 @@ def speech_intervals(path, duration):
         if not (0 <= a < b <= duration + 0.1):
             raise ValueError("Tiempo de conversación fuera del vídeo")
         if row.get("text", "").strip():
-            result.append((a, min(b,duration)))
-    return sorted(result)
+            result.append(dict(start=a,end=min(b,duration),text=row["text"].strip()))
+    return sorted(result,key=lambda s:s["start"])
 
 
 def preserve_speech(ranked, speech, duration, margin=4):
@@ -48,3 +48,7 @@ def preserve_speech(ranked, speech, duration, margin=4):
                     b = end
         adjusted.append((a,b,score))
     return adjusted
+
+
+def speech_intervals(path,duration):
+    return [(s["start"],s["end"]) for s in speech_segments(path,duration)]

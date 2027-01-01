@@ -18,6 +18,7 @@ import zipfile
 
 import numpy as np
 
+import editorial
 import clips
 from kick import file_digest
 
@@ -25,11 +26,14 @@ from kick import file_digest
 def schema(db):
     db.execute("""CREATE TABLE IF NOT EXISTS observations(digest TEXT, stage TEXT,
         config TEXT, result TEXT NOT NULL, PRIMARY KEY(digest,stage,config))""")
-    db.execute("""CREATE VIEW IF NOT EXISTS reference_patterns AS
+    db.execute("DROP VIEW IF EXISTS reference_patterns")
+    db.execute("""CREATE VIEW reference_patterns AS
         SELECT digest, json_extract(result,'$.duration') AS duration,
         json_extract(result,'$.framing') AS framing, json_extract(result,'$.cuts_per_minute') AS cuts_per_minute,
         json_extract(result,'$.late_peak') AS late_peak FROM observations
-        WHERE stage='av' AND config='v1' AND digest IN (SELECT digest FROM reference_files)""")
+        WHERE stage='av' AND (config='v2' OR (config='v1' AND NOT EXISTS (
+            SELECT 1 FROM observations newer WHERE newer.digest=observations.digest
+            AND newer.stage='av' AND newer.config='v2'))) AND digest IN (SELECT digest FROM reference_files)""")
 
 
 @contextmanager
@@ -69,8 +73,25 @@ def audiovisual(path):
             width, height = height, width
     rows = clips.features(path, duration, audio)
     output = clips.run("ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-an", "-vf",
-                       "scale=160:-2,select='gt(scene,0.32)',metadata=print:file=-", "-f", "null", "-")
-    cuts = [float(v) for v in re.findall(rb"pts_time:([\d.]+)", output)]
+                       "scale=160:-2,select='gte(scene,0)',metadata=print:key=lavfi.scene_score:file=-",
+                       "-f", "null", "-")
+    frames = [(float(t),float(v)) for t,v in re.findall(
+        rb"pts_time:([^\s]+)\s+lavfi.scene_score=([^\s]+)", output)]
+    if not frames:
+        raise ValueError("FFmpeg no devolvió medidas de escena")
+    values = np.array([v for _,v in frames])
+    baseline = np.median(values)
+    threshold = float(np.clip(baseline + 6*np.median(np.abs(values-baseline)), .10, .32))
+    peaks_scene = []
+    for sec, score in frames:
+        if score <= threshold:
+            continue
+        if peaks_scene and sec-peaks_scene[-1][0] < .25:
+            if score > peaks_scene[-1][1]:
+                peaks_scene[-1] = (sec,score)
+        else:
+            peaks_scene.append((sec,score))
+    cuts = [sec for sec,_ in peaks_scene]
     activity = rows[:, [1, 2]]
     scaled = (activity - activity.min(axis=0)) / np.maximum(np.ptp(activity, axis=0), 1)
     signal = scaled.mean(axis=1)
@@ -82,7 +103,8 @@ def audiovisual(path):
             peaks.append(int(i))
     return dict(duration=duration, audio=audio, width=width, height=height,
                 framing="vertical" if height>width else "horizontal" if width>height else "cuadrado",
-                scene_changes=cuts, cuts_per_minute=len(cuts)*60/duration, activity_peaks=peaks,
+                scene_changes=cuts, scene_threshold=threshold, scene_max=float(values.max()),
+                legacy_cuts=[t for t,v in frames if v>.32], cuts_per_minute=len(cuts)*60/duration, activity_peaks=peaks,
                 late_peak=next((i for i in peaks if i>=duration*.65), None))
 
 
@@ -126,7 +148,7 @@ def run_analysis(db, folder, args):
     schema(db)
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='reference_files'").fetchone():
         raise ValueError("Importa primero al menos una tanda con importar.py")
-    jobs = {"av": ("v1", audiovisual)}
+    jobs = {"av": ("v2", audiovisual)}
     if args.ocr:
         jobs["ocr"] = (f"v1:{args.lang}:{args.paso}", lambda path: ocr(path, clips.probe(path)[0], args.lang, args.paso))
     if args.modelo:
@@ -134,7 +156,11 @@ def run_analysis(db, folder, args):
         jobs["asr"] = (f"v1:{args.modelo.resolve()}", lambda path: transcript(path, cached_model(args.modelo)))
     groups = defaultdict(deque)
     for digest, source in db.execute("SELECT digest,min(source) FROM reference_files GROUP BY digest ORDER BY digest"):
-        groups[source].append(digest)
+        if not args.comparar_escenas or db.execute(
+                "SELECT 1 FROM observations WHERE digest=? AND stage='av' AND config='v1'", (digest,)).fetchone():
+            groups[source].append(digest)
+    roles = args.ocr
+    role_config = f"v1:{args.lang}:{args.paso}:" + (jobs["asr"][0] if args.modelo else "sin-asr")
     done = failed = 0
     while any(groups.values()):
         for queue in groups.values():
@@ -143,7 +169,9 @@ def run_analysis(db, folder, args):
             digest = queue.popleft()
             missing = [(stage, config, fn) for stage,(config,fn) in jobs.items() if not db.execute(
                 "SELECT 1 FROM observations WHERE digest=? AND stage=? AND config=?", (digest,stage,config)).fetchone()]
-            if not missing:
+            needs_roles = roles and not db.execute("SELECT 1 FROM observations WHERE digest=? AND stage='roles' AND config=?",
+                                                   (digest,role_config)).fetchone()
+            if not missing and not needs_roles:
                 continue
             try:
                 with local_video(db, digest, folder) as path:
@@ -152,6 +180,15 @@ def run_analysis(db, folder, args):
                         db.execute("INSERT OR IGNORE INTO observations VALUES(?,?,?,?)",
                                    (digest,stage,config,json.dumps(result, ensure_ascii=False)))
                         db.commit()
+                if needs_roles:
+                    def observed(stage):
+                        row = db.execute("SELECT result FROM observations WHERE digest=? AND stage=? AND config=?",
+                                         (digest,stage,jobs[stage][0])).fetchone()
+                        return json.loads(row[0])
+                    labels = editorial.classify(observed("ocr"), observed("asr") if args.modelo else [])
+                    db.execute("INSERT OR IGNORE INTO observations VALUES(?,?,?,?)",
+                               (digest,"roles",role_config,json.dumps(labels,ensure_ascii=False)))
+                    db.commit()
                 done += 1
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 failed += 1
@@ -170,6 +207,8 @@ def main():
     p.add_argument("--paso", type=int, default=2, help="Intervalo de muestreo OCR en segundos")
     p.add_argument("--modelo", type=Path, help="Modelo faster-whisper local para transcribir en español")
     p.add_argument("--transcribir-vod", type=Path, help="Escribir un JSON de conversación junto al VOD")
+    p.add_argument("--comparar-escenas", action="store_true", help="Reanalizar solo referencias con AV v1 y mostrar tiempos")
+    p.add_argument("--comunidad", action="store_true", help="Actualizar los temas de los comentarios importados")
     args = p.parse_args()
     if args.transcribir_vod:
         dest = args.transcribir_vod.with_suffix(".asr.json")
@@ -183,7 +222,19 @@ def main():
         p.error("Intervalos y tamaños deben ser positivos")
     args.datos.mkdir(parents=True,exist_ok=True)
     with clips.database(args.datos) as db:
+        if args.comunidad:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='reference_links'").fetchone():
+                p.error("Importa primero las referencias")
+            total, terms = editorial.community(db)
+            print(f"Comunidad: {total} comentarios únicos por contenido e ID/texto, {terms} términos.")
+            return 0
         done, failed = run_analysis(db, args.datos, args)
+        if args.comparar_escenas:
+            for digest, raw in db.execute("""SELECT digest,result FROM observations WHERE stage='av' AND config='v2'
+                    AND digest IN (SELECT digest FROM observations WHERE stage='av' AND config='v1')
+                    AND digest IN (SELECT digest FROM reference_files) ORDER BY digest"""):
+                av = json.loads(raw)
+                print(f"{digest[:12]} umbral={av['scene_threshold']:.3f} anterior={av['legacy_cuts']} adaptativo={av['scene_changes']}")
         print(f"Procesadas: {done}. Fallidas: {failed}.")
         for frame,n,duration,cuts in db.execute("SELECT framing,count(*),avg(duration),avg(cuts_per_minute) FROM reference_patterns GROUP BY framing"):
             print(f"{frame}: {n} vídeos, media {duration:.1f} s y {cuts:.1f} cambios/min")

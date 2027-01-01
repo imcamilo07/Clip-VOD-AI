@@ -186,14 +186,9 @@ def process(db, folder, inbox):
                 if not 0 <= threshold <= 1:
                     raise ValueError("CLIP_MIN_SCORE debe estar entre 0 y 1")
                 contextual = os.getenv("CLIP_CONTEXT") == "1"
-                length = clips.reference_length(db, 30) if contextual else 30
-                ranked = clips.ranked_ranges(rows, duration, length=length, count=None if minimum else 5,
-                                             minimum=threshold)
-                if contextual:
-                    speech = clips.speech_intervals(source.with_suffix(".asr.json"), duration)
-                    ranked = clips.preserve_speech(ranked, speech, duration)
-                scores = {(start, end): score for start, end, score in ranked}
-                clips.add(folder, source, scores, content_digest=digest, scores=scores)
+                scores, details = clips.candidate_batch(db,source,rows,duration,30,None if minimum else 5,
+                                                        threshold,contextual)
+                clips.add(folder, source, scores, content_digest=digest, scores=scores, details=details)
                 db.execute("DELETE FROM feature_blocks_v1 WHERE digest=?", (digest,))
                 db.execute("INSERT INTO processed_media VALUES(?,?)", (digest, str(source)))
             if second is None:

@@ -1,0 +1,118 @@
+"""Señales editoriales locales, con procedencia y sin llamadas a servicios."""
+from collections import Counter
+import json
+import re
+import unicodedata
+
+
+def tokens(text):
+    plain = unicodedata.normalize("NFKD", text.casefold())
+    return re.findall(r"[a-z]{2,}", "".join(c for c in plain if not unicodedata.combining(c)))
+
+
+LAUGHTER = re.compile(r"(?:ja){2,}|(?:je){2,}|(?:ji){2,}|risas?|😂|🤣", re.I)
+PEOPLE = {"westcol", "chanty", "lonche", "wilito", "willito", "samulx", "sami", "leandro", "ganga"}
+STOP = set("para como pero porque este esta cuando esto todo todos desde ellos tiene tienen mucho siempre quien solo hace nada aqui jajaja".split())
+
+
+def comment_items(node):
+    if isinstance(node, dict):
+        for key, val in node.items():
+            if key.lower() in {"comments","comentarios","top_comments","popular_comments","comentarios_populares"}:
+                if isinstance(val, list):
+                    yield from val
+                elif isinstance(val, dict):
+                    yield from comment_items(val)
+            elif isinstance(val, (dict,list)):
+                yield from comment_items(val)
+    elif isinstance(node, list):
+        for item in node:
+            yield from comment_items(item)
+
+
+def community(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS community_topics(term TEXT PRIMARY KEY,
+        references_count INTEGER, comments_count INTEGER, likes INTEGER)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS community_evidence(term TEXT, digest TEXT, PRIMARY KEY(term,digest))""")
+    db.execute("DELETE FROM community_evidence")
+    db.execute("DELETE FROM community_topics")
+    docs, counts, likes = {}, Counter(), Counter()
+    seen = set()
+    for digest, member, body in db.execute("SELECT digest,member,record_json FROM reference_links WHERE digest IS NOT NULL"):
+        data = json.loads(body)
+        items = data if isinstance(data,list) and re.search(r'comment|comentario',member,re.I) else comment_items(data)
+        for item in items:
+            if isinstance(item,str):
+                item = {"text":item}
+            if not isinstance(item,dict):
+                continue
+            text = item.get("text") or item.get("texto") or item.get("comment") or item.get("comentario")
+            if not isinstance(text,str) or not text.strip():
+                continue
+            key = (digest, str(item.get("cid") or item.get("id") or text.strip().casefold()))
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                weight = max(0,int(item.get("digg_count",item.get("likes",0)) or 0))
+            except (ValueError,TypeError):
+                weight = 0
+            terms = {t for t in tokens(re.sub(r"@\w+|https?://\S+", "", text)) if len(t)>=4 and t not in STOP}
+            if LAUGHTER.search(text):
+                terms.add("risa")
+            for term in terms:
+                docs.setdefault(term,set()).add(digest)
+                counts[term] += 1
+                likes[term] += weight
+    db.executemany("INSERT INTO community_topics VALUES(?,?,?,?)",
+                   [(t,len(ds),counts[t],likes[t]) for t,ds in docs.items()])
+    db.executemany("INSERT INTO community_evidence VALUES(?,?)", ((t,d) for t,ds in docs.items() for d in ds))
+    return len(seen), len(docs)
+
+
+def topics(db):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='community_topics'").fetchone():
+        return {r[0] for r in db.execute("SELECT term FROM community_topics WHERE references_count>=2")}
+    return set()
+
+
+def classify(rows, speech):
+    history = Counter((zone," ".join(tokens(text))) for row in rows for zone,text in row["text"].items())
+    labels = []
+    for row in rows:
+        sec = row["second"]
+        spoken = set(tokens(" ".join(s["text"] for s in speech if s["start"]-0.5 <= sec <= s["end"]+0.5)))
+        for zone, text in row["text"].items():
+            words = tokens(text)
+            overlap = len(set(words)&spoken)/max(1,len(set(words)))
+            repeated = history[zone," ".join(words)] >= 2
+            if len(set(words))>=2 and overlap>=.65:
+                role = "subtítulo probable"
+            elif zone=="superior" and repeated and len(words)>=2:
+                role = "texto superior candidato a meme"
+            else:
+                role = "rótulo sin clasificar"
+            labels.append(dict(second=sec,zone=zone,text=text,role=role,agreement=round(overlap,2)))
+    return labels
+
+
+def signals(start, end, segments, terms, av, reaction):
+    selected = [s for s in segments if s["start"]<end and s["end"]>start]
+    if not selected:
+        return float(av), {}, ""
+    quote = " ".join(s["text"] for s in selected)
+    words = set(tokens(quote))
+    conversation = min(1,sum(min(end,s["end"])-max(start,s["start"]) for s in selected)/(end-start))
+    humor = float(bool(LAUGHTER.search(quote) or re.search(r"\b(chiste|broma|charro)\b", quote,re.I)))
+    context = min(1,len(words & (terms | PEOPLE))/2)
+    metrics = dict(audiovisual=float(av),conversacion=conversation,humor=humor,reaccion=float(reaction),contexto=context)
+    score = .62*av + .13*conversation + .10*humor + .08*reaction + .07*context
+    subject = next((s["text"].strip().strip("¿?¡!.") for s in selected if len(tokens(s["text"]))>=2),"")
+    phrase = ""
+    if subject:
+        subject = " ".join(subject.split()[:12])
+        if "?" in quote:
+            phrase = f'La pregunta que soltaron: «{subject}»' if "?" in selected[0]["text"] else f'En plena charla: «{subject}»'
+        else:
+            phrase = f'Cuando tu parcero suelta «{subject}»' if humor else f'En plena charla: «{subject}»'
+    return float(score), metrics, phrase
