@@ -108,6 +108,35 @@ def audiovisual(path):
                 late_peak=next((i for i in peaks if i>=duration*.65), None))
 
 
+def evaluate_scenes(db, annotations):
+    """One human cut can match at most one prediction within half a second."""
+    totals = {method: [0,0,0] for method in ("legacy_cuts","scene_changes")}
+    for digest, labels in annotations.items():
+        row = db.execute("SELECT result FROM observations WHERE digest=? AND stage='av' AND config='v2'",
+                         (digest,)).fetchone()
+        if not row:
+            raise ValueError(f"Falta análisis v2 para {digest}")
+        av = json.loads(row[0])
+        expected = sorted(float(t) for t in labels)
+        if any(not 0 <= t <= av["duration"] for t in expected):
+            raise ValueError(f"Anotación fuera del vídeo {digest}")
+        for method, counts in totals.items():
+            predicted = sorted(av[method])
+            i = j = hits = 0
+            while i < len(expected) and j < len(predicted):
+                if predicted[j] < expected[i] - .5:
+                    j += 1
+                elif expected[i] < predicted[j] - .5:
+                    i += 1
+                else:
+                    hits += 1
+                    i += 1
+                    j += 1
+            for k, value in enumerate((hits, len(predicted)-hits, len(expected)-hits)):
+                counts[k] += value
+    return totals
+
+
 def ocr(path, duration, lang, step):
     segments = []
     for second in range(0, math.ceil(duration), step):
@@ -209,6 +238,7 @@ def main():
     p.add_argument("--transcribir-vod", type=Path, help="Escribir un JSON de conversación junto al VOD")
     p.add_argument("--comparar-escenas", action="store_true", help="Reanalizar solo referencias con AV v1 y mostrar tiempos")
     p.add_argument("--comunidad", action="store_true", help="Actualizar los temas de los comentarios importados")
+    p.add_argument("--anotaciones", type=Path, help="Evaluar escenas ya analizadas con JSON {sha256:[segundos]}")
     args = p.parse_args()
     if args.transcribir_vod:
         dest = args.transcribir_vod.with_suffix(".asr.json")
@@ -222,6 +252,10 @@ def main():
         p.error("Intervalos y tamaños deben ser positivos")
     args.datos.mkdir(parents=True,exist_ok=True)
     with clips.database(args.datos) as db:
+        if args.anotaciones:
+            for method, (hit,fp,fn) in evaluate_scenes(db,json.loads(args.anotaciones.read_text())).items():
+                print(f"{method}: aciertos={hit} falsas_alarmas={fp} omisiones={fn}")
+            return 0
         if args.comunidad:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE name='reference_links'").fetchone():
                 p.error("Importa primero las referencias")
@@ -234,7 +268,7 @@ def main():
                     AND digest IN (SELECT digest FROM observations WHERE stage='av' AND config='v1')
                     AND digest IN (SELECT digest FROM reference_files) ORDER BY digest"""):
                 av = json.loads(raw)
-                print(f"{digest[:12]} umbral={av['scene_threshold']:.3f} anterior={av['legacy_cuts']} adaptativo={av['scene_changes']}")
+                print(f"{digest} umbral={av['scene_threshold']:.3f} anterior={av['legacy_cuts']} adaptativo={av['scene_changes']}")
         print(f"Procesadas: {done}. Fallidas: {failed}.")
         for frame,n,duration,cuts in db.execute("SELECT framing,count(*),avg(duration),avg(cuts_per_minute) FROM reference_patterns GROUP BY framing"):
             print(f"{frame}: {n} vídeos, media {duration:.1f} s y {cuts:.1f} cambios/min")

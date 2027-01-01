@@ -54,21 +54,27 @@ def ingest(db, source):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("fuentes", type=Path, nargs="+")
+    parser.add_argument("fuentes", type=Path, nargs="*")
     parser.add_argument("--datos", type=Path, default=Path("biblioteca"))
     parser.add_argument("--esperados", type=int)
+    parser.add_argument("--revincular", action="store_true", help="Reconstruir asociaciones desde SQLite sin releer los ZIP")
     args = parser.parse_args()
+    if not args.fuentes and not args.revincular:
+        parser.error("Indica al menos un origen o --revincular")
     args.datos.mkdir(parents=True, exist_ok=True)
     with database(args.datos) as db:
         for source in args.fuentes:
             print(f"{source}: {ingest(db, source)} archivos de vídeo")
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='reference_files'").fetchone():
+            parser.error("No hay ninguna tanda importada en esta biblioteca")
         rebuild(db)
         linked, pending = db.execute("SELECT count(digest),count(*)-count(digest) FROM reference_links").fetchone()
         total = db.execute("SELECT COUNT(DISTINCT digest) FROM reference_files").fetchone()[0]
+        covered = db.execute("SELECT count(DISTINCT digest) FROM reference_links").fetchone()[0]
         docs = db.execute("SELECT COUNT(*) FROM reference_documents").fetchone()[0]
         if args.esperados is not None and total != args.esperados:
             raise ValueError(f"Se esperaban {args.esperados} vídeos únicos y se encontraron {total}. Importación revertida.")
-    print(f"Registros vinculados: {linked}; pendientes: {pending}")
+    print(f"Registros vinculados: {linked}; pendientes: {pending}; vídeos con vínculo: {covered}/{total}")
     print(f"Biblioteca: {total} vídeos únicos, {docs} documentos de metadatos/comentarios.")
 
 

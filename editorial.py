@@ -1,5 +1,6 @@
 """Señales editoriales locales, con procedencia y sin llamadas a servicios."""
 from collections import Counter
+from itertools import combinations
 import json
 import re
 import unicodedata
@@ -11,14 +12,16 @@ def tokens(text):
 
 
 LAUGHTER = re.compile(r"(?:ja){2,}|(?:je){2,}|(?:ji){2,}|risas?|😂|🤣", re.I)
-PEOPLE = {"westcol", "chanty", "lonche", "wilito", "willito", "samulx", "sami", "leandro", "ganga"}
+ALIASES = {"westcol":"Westcol", "chanty":"Chanty", "lonche":"Lonche", "wilito":"Wilito",
+           "willito":"Wilito", "samulx":"Sami", "sami":"Sami", "leandro":"Leandro", "ganga":"La Ganga"}
+PEOPLE = set(ALIASES)
 STOP = set("para como pero porque este esta cuando esto todo todos desde ellos tiene tienen mucho siempre quien solo hace nada aqui jajaja".split())
 
 
 def comment_items(node):
     if isinstance(node, dict):
         for key, val in node.items():
-            if key.lower() in {"comments","comentarios","top_comments","popular_comments","comentarios_populares"}:
+            if key.lower() in {"comments","comentarios","top_comments","popular_comments","comentarios_populares","comentarios_destacados","topcomments"}:
                 if isinstance(val, list):
                     yield from val
                 elif isinstance(val, dict):
@@ -34,10 +37,17 @@ def community(db):
     db.execute("""CREATE TABLE IF NOT EXISTS community_topics(term TEXT PRIMARY KEY,
         references_count INTEGER, comments_count INTEGER, likes INTEGER)""")
     db.execute("""CREATE TABLE IF NOT EXISTS community_evidence(term TEXT, digest TEXT, PRIMARY KEY(term,digest))""")
+    db.execute("CREATE TABLE IF NOT EXISTS community_aliases(alias TEXT PRIMARY KEY, name TEXT, source TEXT)")
+    db.executemany("INSERT OR IGNORE INTO community_aliases VALUES(?,?,?)",
+                   [(alias,name,"Contexto histórico del proyecto") for alias,name in ALIASES.items()])
+    db.execute("""CREATE TABLE IF NOT EXISTS community_comentions(
+        digest TEXT, first_name TEXT, second_name TEXT, PRIMARY KEY(digest,first_name,second_name))""")
+    db.execute("DELETE FROM community_comentions")
     db.execute("DELETE FROM community_evidence")
     db.execute("DELETE FROM community_topics")
     docs, counts, likes = {}, Counter(), Counter()
     seen = set()
+    pairs = set()
     for digest, member, body in db.execute("SELECT digest,member,record_json FROM reference_links WHERE digest IS NOT NULL"):
         data = json.loads(body)
         items = data if isinstance(data,list) and re.search(r'comment|comentario',member,re.I) else comment_items(data)
@@ -58,12 +68,15 @@ def community(db):
             except (ValueError,TypeError):
                 weight = 0
             terms = {t for t in tokens(re.sub(r"@\w+|https?://\S+", "", text)) if len(t)>=4 and t not in STOP}
+            mentioned = sorted({ALIASES[t] for t in terms if t in ALIASES})
+            pairs.update((digest,a,b) for a,b in combinations(mentioned,2))
             if LAUGHTER.search(text):
                 terms.add("risa")
             for term in terms:
                 docs.setdefault(term,set()).add(digest)
                 counts[term] += 1
                 likes[term] += weight
+    db.executemany("INSERT INTO community_comentions VALUES(?,?,?)",sorted(pairs))
     db.executemany("INSERT INTO community_topics VALUES(?,?,?,?)",
                    [(t,len(ds),counts[t],likes[t]) for t,ds in docs.items()])
     db.executemany("INSERT INTO community_evidence VALUES(?,?)", ((t,d) for t,ds in docs.items() for d in ds))
@@ -110,7 +123,8 @@ def signals(start, end, segments, terms, av, reaction):
     subject = next((s["text"].strip().strip("¿?¡!.") for s in selected if len(tokens(s["text"]))>=2),"")
     phrase = ""
     if subject:
-        subject = " ".join(subject.split()[:12])
+        words = subject.split()
+        subject = " ".join(words[:12]) + ("…" if len(words)>12 else "")
         if "?" in quote:
             phrase = f'La pregunta que soltaron: «{subject}»' if "?" in selected[0]["text"] else f'En plena charla: «{subject}»'
         else:

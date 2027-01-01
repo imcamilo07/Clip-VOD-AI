@@ -57,3 +57,21 @@ FFmpeg elimina al salir sus temporales de renderizado. Si se corta la alimentaci
 4. Para comprobar la selección de vídeo consigue también una **grabación de Westcol con autorización para procesarla**, su UUID de VOD o una entrega autorizada de segmentos cerrados de una sesión. Deposítala en la entrada descrita arriba. Para medir la calidad editorial identifica una referencia del mismo directo. La credencial de la aplicación solo resuelve el acceso a metadatos.
 
 [Alta oficial](https://github.com/KickEngineering/KickDevDocs/blob/main/getting-started/kick-apps-setup.md) · [OAuth de Kick](https://github.com/KickEngineering/KickDevDocs/blob/main/getting-started/generating-tokens-oauth2-flow.md)
+
+## Diagnóstico sin iniciar servicios
+
+Después de actualizar el instalador, ejecuta como el usuario del servicio:
+
+```sh
+sudo -u clipvod /opt/clipvod/venv/bin/python /opt/clipvod/diagnostico.py --vm
+```
+
+Comprueba las versiones de cálculo, módulos del proyecto, escritura SQLite y enlaces físicos en la biblioteca, espacio libre, codificación H.264/AAC, ffprobe, análisis de escenas, unidades systemd y permisos de entrada. Para el perfil completo instala OCR español y ASR:
+
+```sh
+sudo apt-get install -y tesseract-ocr tesseract-ocr-spa
+sudo /opt/clipvod/venv/bin/pip install -r /opt/clipvod/requirements-asr.txt
+sudo -u clipvod /opt/clipvod/venv/bin/python /opt/clipvod/diagnostico.py --vm --completo --modelo /ruta/al/modelo
+```
+
+El código de salida es distinto de cero si falla un requisito del perfil elegido. Ejecuta el diagnóstico en la VM para verificar sus unidades reales y el modelo local. No consulta credenciales, crea infraestructura ni prueba el acceso remoto al canal.
