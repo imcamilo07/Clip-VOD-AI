@@ -16,6 +16,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 import editorial
+import informe
+import montaje
+import random
 from contexto import reference_length, speech_segments, preserve_speech
 
 import numpy as np
@@ -62,7 +65,7 @@ def features(path, duration, audio, offset=0):
     return rows
 
 
-def ranked_ranges(rows, duration, length, count, minimum=0, segments=(), terms=frozenset(), details=None):
+def ranked_ranges(rows, duration, length, count, minimum=0, segments=(), terms=frozenset(), details=None, experiment=0):
     width = min(length, duration)
     last = duration - width
     starts = sorted(set([*range(0, math.ceil(last), max(1, length // 4)), last]))
@@ -87,6 +90,7 @@ def ranked_ranges(rows, duration, length, count, minimum=0, segments=(), terms=f
             reaction = float((audio.max()-audio.mean()) / max(1,audio.max()))
             scores[i], metrics, caption = editorial.signals(start,start+width,active_segments,terms,scores[i],reaction)
             if details is not None:
+                metrics["categorias"] = informe.categories(" ".join(s["text"] for s in active_segments))
                 details[start,start+width] = (metrics,caption)
     for i in np.argsort(-scores, kind="stable"):
         if scores[i] < minimum:
@@ -96,6 +100,28 @@ def ranked_ranges(rows, duration, length, count, minimum=0, segments=(), terms=f
             selected.append((start, start + width, float(scores[i])))
             if len(selected) == count:
                 break
+    quota = int(len(selected)*experiment/100+.5)
+    if quota:
+        original = selected[:]
+        selected = selected[:-quota]
+        pool = [i for i in range(len(starts)) if scores[i]>=minimum and
+                all(starts[i]!=a for a,_,_ in original)]
+        random.Random(42).shuffle(pool)
+        for i in pool:
+            a,b = starts[i],starts[i]+width
+            if all(b<=left or a>=right for left,right,_ in selected):
+                selected.append((a,b,float(scores[i])))
+                if details is not None:
+                    m,cap = details.get((a,b),({"audiovisual":float(scores[i])},""))
+                    m["experimental"] = True
+                    details[a,b]=m,cap
+                if len(selected)==len(original):
+                    break
+        if len(selected)<len(original):
+            for a,b,_ in selected:
+                if details is not None and (a,b) in details:
+                    details[a,b][0].pop("experimental",None)
+            selected = original
     return sorted(selected)
 
 
@@ -104,10 +130,13 @@ def candidate_batch(db, source, rows, duration, length, count, minimum, contextu
     segments = speech_segments(source.with_suffix(".asr.json"),duration) if contextual else []
     if contextual:
         length = reference_length(db,length)
-    ranked = ranked_ranges(rows,duration,length,count,minimum,segments,editorial.topics(db) if segments else set(),details)
+    experiment = db.execute("SELECT experiment FROM worker_control").fetchone()[0]
+    ranked = ranked_ranges(rows,duration,length,count,minimum,segments,editorial.topics(db) if segments else set(),details,experiment)
     adjusted = preserve_speech(ranked,[(s["start"],s["end"]) for s in segments],duration)
     final_details = {(a,b):details.get((old_a,old_b),({"audiovisual":score},""))
                      for (a,b,score),(old_a,old_b,_) in zip(adjusted,ranked)}
+    for a,b in final_details:
+        final_details[a,b][0]["subtitulos"] = [s for s in segments if s["end"]>a and s["start"]<b]
     return {(a,b):score for a,b,score in adjusted}, final_details
 
 
@@ -132,6 +161,10 @@ def database(folder):
     with contextlib.closing(sqlite3.connect(folder / "clips.sqlite", timeout=30)) as db, db:
         db.row_factory = sqlite3.Row
         db.executescript("""
+          CREATE TABLE IF NOT EXISTS worker_control(id INTEGER PRIMARY KEY,paused INTEGER,experiment REAL);
+          INSERT OR IGNORE INTO worker_control VALUES(1,0,20);
+          CREATE TABLE IF NOT EXISTS job_status(source TEXT PRIMARY KEY,seconds REAL,total REAL,status TEXT,updated TEXT);
+          CREATE TABLE IF NOT EXISTS decision_notes(decision INTEGER PRIMARY KEY,note TEXT);
           CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY, auto INTEGER NOT NULL);
           INSERT OR IGNORE INTO settings VALUES (1,0);
           CREATE TABLE IF NOT EXISTS review_policy(id INTEGER PRIMARY KEY, threshold REAL NOT NULL);
@@ -180,7 +213,8 @@ def panel(db, token):
     auto = db.execute("SELECT auto FROM settings").fetchone()[0]
     def form(fields, buttons):
         inputs = "".join(f'<input type="hidden" name="{k}" value="{v}">' for k,v in fields.items())
-        return (f'<form method="post"><input type="hidden" name="token" value="{token}">{inputs}'
+        note = '<label>Motivo (opcional) <input name="nota" maxlength="240"></label>' if 'id' in fields else ''
+        return (f'<form method="post"><input type="hidden" name="token" value="{token}">{inputs}{note}'
                 + "".join(f'<button name="action" value="{v}">{label}</button>' for v,label in buttons)
                 + "</form>")
     modes = [('manual', 'Manual'), ('auto', 'Automática'), ('semi', 'Semiautomática')]
@@ -191,6 +225,19 @@ def panel(db, token):
              '<label>Umbral audiovisual para el modo semiautomático '
              f'<input name="threshold" type="number" min="0" max="1" step="0.01" value="{threshold}"></label>'
              '<button name="action" value="threshold">Guardar umbral</button></form>')
+    control=db.execute("SELECT paused,experiment FROM worker_control").fetchone()
+    body += '<h2>Procesamiento</h2>'
+    body += form({},[("resume","Continuar procesamiento")] if control[0] else [("pause","Pausar procesamiento")])
+    body += (f'<form method="post"><input type="hidden" name="token" value="{token}">'
+             f'<label>Exploración (%) <input name="percent" type="number" min="0" max="100" value="{control[1]:g}"></label>'
+             '<button name="action" value="experiment">Guardar porcentaje</button></form>')
+    for job in db.execute("SELECT * FROM job_status ORDER BY updated DESC LIMIT 20"):
+        body += f'<p>{html.escape(job["source"])} · {job["seconds"]:g}/{job["total"]:g} s · {html.escape(job["status"])}</p>'
+    body += '<p><a href="/referencias">Consultar referencias y estadísticas</a></p><details><summary>Historial de decisiones</summary>'
+    for row in db.execute("""SELECT d.clip,d.previous,d.current,d.changed,n.note FROM decisions d
+                             LEFT JOIN decision_notes n ON n.decision=d.id ORDER BY d.id DESC LIMIT 100"""):
+        body += '<p>'+html.escape(f'Clip {row[0]} · {row[1]} → {row[2]} · {row[3]} · {row[4] or ""}')+'</p>'
+    body += '</details>'
     for state, title in [('pendiente','Pendientes'), ('aprobado','Aprobados'), ('descartado','Descartados')]:
         body += f'<h2>{title}</h2>'
         clips = db.execute('SELECT * FROM clips WHERE state=? ORDER BY id DESC',(state,)).fetchall()
@@ -200,9 +247,20 @@ def panel(db, token):
             key = clip['id']
             body += (f'<article><h3>{html.escape(clip["source"])}</h3><p>{clip["start"]:.1f}–{clip["end"]:.1f} s</p>'
                      f'<video controls preload="none" src="/video/{key}"></video>')
-            evidence = db.execute("SELECT score,caption FROM candidate_evidence WHERE clip=?", (key,)).fetchone()
+            caption = ""
+            subtitle_lines = ""
+            evidence = db.execute("SELECT score,caption,signals FROM candidate_evidence WHERE clip=?", (key,)).fetchone()
             if evidence:
                 body += f'<p>Puntuación: {evidence["score"]:.2f}</p>'
+                signals=json.loads(evidence["signals"])
+                caption=evidence["caption"] or ""
+                subtitle_lines="\n".join(f'{max(0,seg["start"]-clip["start"]):.2f}|{min(clip["end"],seg["end"])-clip["start"]:.2f}|{seg["text"]}' for seg in signals.get("subtitulos",[]))
+                why = "Exploración de otra ventana" if signals.get("experimental") else "Prioridad por puntuación"
+                numeric = [(k,v) for k,v in signals.items() if type(v) in (int,float)]
+                reasons = ", ".join(f"{k} {v:.2f}" for k,v in sorted(numeric,key=lambda kv:-kv[1])[:3])
+                body += f'<p>{why}. {html.escape(reasons)}</p>'
+                if signals.get("categorias"):
+                    body += f'<p>{html.escape(", ".join(signals["categorias"]))}</p>'
                 if evidence["caption"]:
                     body += f'<p>Texto sugerido: {html.escape(evidence["caption"])}</p>'
             buttons = [(v,label) for v,label in [('aprobado','Aprobar'),('descartado','Descartar'),('pendiente','Revisar después')] if v != state]
@@ -214,7 +272,13 @@ def panel(db, token):
                      f'<input type="hidden" name="token" value="{token}"><input type="hidden" name="id" value="{key}">'
                      f'<label>Desde (s) <input type="number" name="start" step="any" value="0" min="0"></label>'
                      f'<label>Hasta (s) <input type="number" name="end" step="any" value="{length}" max="{length}"></label>'
-                     '<label><input type="checkbox" name="vertical" value="1">Vertical 9:16 con plano completo</label>'
+                     '<label>Encuadre <select name="encuadre"><option value="original">Original</option>'
+                     '<option value="grupo">Vertical, plano completo</option><option value="auto">Seguir cara o conservar grupo</option>'
+                     '<option value="centro">Centro</option><option value="izquierda">Izquierda</option><option value="derecha">Derecha</option></select></label>'
+                     '<label>Resolución vertical <select name="ancho"><option>720</option><option>1080</option></select></label>'
+                     f'<label>Texto superior <input name="titulo" maxlength="200" value="{html.escape(caption,quote=True)}"></label>'
+                     f'<label>Subtítulos (inicio|fin|texto, segundos del clip) <textarea name="cues">{html.escape(subtitle_lines)}</textarea></label>'
+
                      '<button name="action" value="edit">Crear versión pendiente</button></form></details></article>')
 
     return ('<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
@@ -224,14 +288,29 @@ def panel(db, token):
             'button,a{font:inherit;margin:.5rem .5rem .5rem 0;padding:.4rem;cursor:pointer}</style>' + body + '</html>').encode()
 
 
-def edit_copy(db, folder, row, start, end, vertical):
+def reference_page(db):
+    rows=informe.report(db)
+    body="<h1>Referencias</h1><p><a href='/'>Volver a revisión</a></p><table><tr><th>Referencia</th><th>Duración (s)</th><th>Cortes/min</th><th>Compartidos/1.000</th><th>Cuenta</th></tr>"
+    for r in rows:
+        cells=[r["sha256"][:12],r["duracion"],r["cortes_min"],r["compartidos_por_mil"],r["cuenta"]]
+        body+="<tr>"+"".join("<td>"+html.escape(str(round(v,2) if isinstance(v,float) else v if v is not None else "—"))+"</td>" for v in cells)+"</tr>"
+    return ('<!doctype html><meta charset="utf-8"><title>Referencias</title>'+body+'</table>').encode()
+
+
+def edit_copy(db, folder, row, start, end, vertical, *, mode=None, width=720, title="", cues=()):
     if not 0 <= start < end <= row['end'] - row['start']:
         raise ValueError("Intervalo fuera del clip")
-    key = json.dumps(["edit-v1", row["name"], start, end, vertical])
+    if any(not 0<=a<b<=row["end"]-row["start"]+.01 for a,b,_ in cues):
+        raise ValueError("Subtítulos fuera del clip")
+    key = json.dumps(["edit-v1", row["name"], start, end, vertical] if mode is None else
+                     ["edit-v2",row["name"],start,end,mode,width,title,cues])
     name = hashlib.sha256(key.encode()).hexdigest() + ".mp4"
     if not (folder / name).exists():
         try:
-            preview(folder / row["name"], folder / name, start, end, vertical)
+            if mode is None:
+                preview(folder / row["name"], folder / name, start, end, vertical)
+            else:
+                montaje.render(folder/row["name"],folder/name,start,end,mode,width,title,cues)
         except FileExistsError:
             pass
     db.execute("""INSERT OR IGNORE INTO clips(source,name,start,end,state) VALUES(?,?,?,?,'pendiente')""",
@@ -247,8 +326,8 @@ class Review(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlsplit(self.path).path
         with database(self.folder) as db:
-            if path == '/':
-                data = panel(db, self.token)
+            if path in ('/','/referencias'):
+                data = panel(db, self.token) if path=='/' else reference_page(db)
                 self.send_response(200)
                 self.send_header('Content-Type','text/html; charset=utf-8')
                 self.end_headers()
@@ -272,7 +351,7 @@ class Review(BaseHTTPRequestHandler):
         if self.path != '/':
             return self.send_error(404)
         length = self.headers.get('Content-Length','')
-        if not length.isdecimal() or int(length) > 1024:
+        if not length.isdecimal() or int(length) > 65536:
             return self.send_error(400)
         data = parse_qs(self.rfile.read(int(length)).decode('ascii', errors='replace'))
         if data.get('token') != [self.token]:
@@ -281,6 +360,16 @@ class Review(BaseHTTPRequestHandler):
         with database(self.folder) as db:
             if action in ('auto','manual','semi'):
                 db.execute('UPDATE settings SET auto=?',({'manual':0,'auto':1,'semi':2}[action],))
+            elif action in ('resume','pause'):
+                db.execute("UPDATE worker_control SET paused=?",(int(action=="pause"),))
+            elif action == 'experiment':
+                try:
+                    percent=float(data.get("percent",[""])[0])
+                    if not 0<=percent<=100:
+                        raise ValueError
+                except ValueError:
+                    return self.send_error(400)
+                db.execute("UPDATE worker_control SET experiment=?",(percent,))
             elif action == 'threshold':
                 try:
                     threshold = float(data.get('threshold', [''])[0])
@@ -294,16 +383,24 @@ class Review(BaseHTTPRequestHandler):
                 if not row:
                     return self.send_error(404)
                 try:
+                    cues=[]
+                    for line in data.get("cues",[""])[0].splitlines():
+                        if line.strip():
+                            a,b,text=line.split("|",2)
+                            cues.append((float(a),float(b),text))
                     edit_copy(db, self.folder, row, float(data.get('start',[''])[0]),
-                              float(data.get('end',[''])[0]), data.get('vertical') == ['1'])
+                              float(data.get('end',[''])[0]), data.get('vertical') == ['1'], mode=data.get("encuadre",[None])[0],
+                              width=int(data.get("ancho",["720"])[0]), title=data.get("titulo",[""])[0][:200],cues=cues)
                 except ValueError:
                     return self.send_error(400)
                 except (OSError, subprocess.CalledProcessError):
                     return self.send_error(500)
             elif action in ('aprobado','descartado','pendiente'):
-                db.execute("""INSERT INTO decisions(clip,previous,current)
+                decision = db.execute("""INSERT INTO decisions(clip,previous,current)
                             SELECT id,state,? FROM clips WHERE id=? AND state<>?""",
                            (action, data.get('id',[''])[0], action))
+                if decision.rowcount and data.get("nota"):
+                    db.execute("INSERT INTO decision_notes VALUES(?,?)",(decision.lastrowid,data["nota"][0][:240]))
                 if not db.execute('UPDATE clips SET state=? WHERE id=?',(action,data.get('id',[''])[0])).rowcount:
                     return self.send_error(404)
             else:

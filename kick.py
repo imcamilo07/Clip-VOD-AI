@@ -115,9 +115,15 @@ def listing(db):
     return f"{len(parser.ids)} enlaces de VOD en la página de Westcol."
 
 
+def check_pause(db):
+    while db.execute("SELECT paused FROM worker_control").fetchone()[0]:
+        time.sleep(1)
+
+
 def resumable_features(db, source, digest, duration, audio, block_seconds=300):
     blocks = []
     for offset in range(0, math.ceil(duration), block_seconds):
+        check_pause(db)
         length = min(block_seconds, duration - offset)
         row = db.execute("SELECT data FROM feature_blocks_v1 WHERE digest=? AND offset=?",
                          (digest, offset)).fetchone()
@@ -129,6 +135,8 @@ def resumable_features(db, source, digest, duration, audio, block_seconds=300):
             block = clips.features(source, length + overlap, audio, offset - overlap)[overlap:]
             db.execute("INSERT INTO feature_blocks_v1 VALUES(?,?,?)",
                        (digest, offset, block.astype("<f8").tobytes()))
+            db.execute("INSERT OR REPLACE INTO job_status VALUES(?,?,?,'analizando',CURRENT_TIMESTAMP)",
+                       (str(source),offset+length,duration))
             db.commit()
             print(f"{source.name}: {offset + length:g}/{duration:g} s analizados", flush=True)
         blocks.append(block)
@@ -157,9 +165,11 @@ def sources(inbox):
 def process(db, folder, inbox):
     if not inbox.is_dir():
         raise ValueError(f"No existe la carpeta de grabaciones autorizadas: {inbox}")
+    check_pause(db)
     errors = []
     for source, key, second in sources(inbox):
         try:
+            check_pause(db)
             source = source.absolute()
             stat = source.stat()
             signature = f"{stat.st_dev}:{stat.st_ino}:{stat.st_size}:{stat.st_ctime_ns}:{stat.st_mtime_ns}"
@@ -181,6 +191,7 @@ def process(db, folder, inbox):
                 if not math.isfinite(duration) or duration <= 0:
                     raise ValueError("duración inválida")
                 rows = resumable_features(db, source, digest, duration, audio)
+                check_pause(db)
                 minimum = os.getenv("CLIP_MIN_SCORE")
                 threshold = float(minimum) if minimum else 0
                 if not 0 <= threshold <= 1:
@@ -190,6 +201,7 @@ def process(db, folder, inbox):
                                                         threshold,contextual)
                 clips.add(folder, source, scores, content_digest=digest, scores=scores, details=details)
                 db.execute("DELETE FROM feature_blocks_v1 WHERE digest=?", (digest,))
+                db.execute("UPDATE job_status SET status='completo',updated=CURRENT_TIMESTAMP WHERE source=?", (str(source),))
                 db.execute("INSERT INTO processed_media VALUES(?,?)", (digest, str(source)))
             if second is None:
                 db.execute("""INSERT INTO recordings VALUES(?,?) ON CONFLICT(id)
@@ -200,6 +212,9 @@ def process(db, folder, inbox):
             db.commit()
         except (OSError, ValueError, subprocess.CalledProcessError) as exc:
             db.rollback()
+            db.execute("""INSERT INTO job_status VALUES(?,0,0,?,CURRENT_TIMESTAMP) ON CONFLICT(source)
+                          DO UPDATE SET status=excluded.status,updated=CURRENT_TIMESTAMP""",(str(source),str(exc)))
+            db.commit()
             errors.append(f"{source.name}: {exc}")
     if errors:
         raise ValueError("\n".join(errors))

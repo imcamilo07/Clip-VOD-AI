@@ -61,7 +61,7 @@ def main():
 
     check("Python >=3.10", lambda: sys.version.split()[0] if sys.version_info >= (3,10) else None)
     check("Dependencias CPU", versions)
-    for mod in ("clips","kick","importar","referencias","editorial"):
+    for mod in ("clips","kick","importar","referencias","editorial","informe","montaje","cv2"):
         check(mod,lambda mod=mod: importlib.import_module(mod).__name__)
     check("SQLite JSON, escritura y enlaces físicos",storage)
     check("FFmpeg, ffprobe, H.264, AAC y escenas",ffmpeg)

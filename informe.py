@@ -135,6 +135,24 @@ def report(db, annotations=(), role_config=None, asr_config=None):
     return rows
 
 
+def summary(rows):
+    metrics = {}
+    for field in ("duracion","cortes_min","compartidos_por_mil","guardados_por_mil",
+                  "comentarios_por_mil","vistas_sobre_mediana","reacciones_grupales"):
+        values=[r[field] for r in rows if r[field] is not None]
+        metrics[field]={"n":len(values),"mediana":median(values) if values else None}
+    coverage={}
+    for field in ("subtitulos","texto_meme"):
+        known=[r[field] for r in rows if r[field] is not None]
+        coverage[field]={"analizados":len(known),"presentes":sum(known)}
+    groups={}
+    for r in rows:
+        for c in r["categorias"] or []:
+            groups[c]=groups.get(c,0)+1
+    return dict(contenidos=len(rows),metricas=metrics,textos=coverage,
+                categorias=groups,con_transcripcion=sum(r["categorias"] is not None for r in rows))
+
+
 if __name__=="__main__":
     import clips
     p=argparse.ArgumentParser(description=__doc__)
@@ -156,4 +174,5 @@ if __name__=="__main__":
         writer.writeheader()
         for row in rows:
             writer.writerow({k:json.dumps(v,ensure_ascii=False) if isinstance(v,list) else v for k,v in row.items()})
+    (args.salida/"resumen.json").write_text(json.dumps(summary(rows),ensure_ascii=False,indent=2))
     print(f"{len(rows)} contenidos únicos exportados")
