@@ -42,12 +42,15 @@ def community(db):
                    [(alias,name,"Contexto histórico del proyecto") for alias,name in ALIASES.items()])
     db.execute("""CREATE TABLE IF NOT EXISTS community_comentions(
         digest TEXT, first_name TEXT, second_name TEXT, PRIMARY KEY(digest,first_name,second_name))""")
+    db.execute("CREATE TABLE IF NOT EXISTS phrase_evidence(phrase TEXT,digest TEXT,PRIMARY KEY(phrase,digest))")
+    db.execute("DELETE FROM phrase_evidence")
     db.execute("DELETE FROM community_comentions")
     db.execute("DELETE FROM community_evidence")
     db.execute("DELETE FROM community_topics")
     docs, counts, likes = {}, Counter(), Counter()
     seen = set()
     pairs = set()
+    phrases = {}
     for digest, member, body in db.execute("SELECT digest,member,record_json FROM reference_links WHERE digest IS NOT NULL"):
         data = json.loads(body)
         items = data if isinstance(data,list) and re.search(r'comment|comentario',member,re.I) else comment_items(data)
@@ -68,6 +71,12 @@ def community(db):
             except (ValueError,TypeError):
                 weight = 0
             terms = {t for t in tokens(re.sub(r"@\w+|https?://\S+", "", text)) if len(t)>=4 and t not in STOP}
+            words=tokens(re.sub(r"@\w+|https?://\S+", "", text))
+            for width in (2,3):
+                for i in range(len(words)-width+1):
+                    phrase=words[i:i+width]
+                    if any(w in terms for w in phrase):
+                        phrases.setdefault(" ".join(phrase),set()).add(digest)
             mentioned = sorted({ALIASES[t] for t in terms if t in ALIASES})
             pairs.update((digest,a,b) for a,b in combinations(mentioned,2))
             if LAUGHTER.search(text):
@@ -76,6 +85,7 @@ def community(db):
                 docs.setdefault(term,set()).add(digest)
                 counts[term] += 1
                 likes[term] += weight
+    db.executemany("INSERT INTO phrase_evidence VALUES(?,?)",((p,d) for p,ds in phrases.items() if len(ds)>=2 for d in ds))
     db.executemany("INSERT INTO community_comentions VALUES(?,?,?)",sorted(pairs))
     db.executemany("INSERT INTO community_topics VALUES(?,?,?,?)",
                    [(t,len(ds),counts[t],likes[t]) for t,ds in docs.items()])
