@@ -15,6 +15,8 @@ import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
+from contexto import reference_length, speech_intervals, preserve_speech
+
 import numpy as np
 from sklearn.ensemble import IsolationForest
 
@@ -274,6 +276,7 @@ def main():
     commands = parser.add_subparsers(dest='command',required=True)
     analyze = commands.add_parser('analizar')
     analyze.add_argument('vod',type=Path)
+    analyze.add_argument('--contexto', action='store_true', help='Usar la duración de referencias y el JSON de conversación contiguo')
     analyze.add_argument('--duracion',type=int,default=30)
     analyze.add_argument('--cantidad',type=int,default=5)
     manual = commands.add_parser('marcar')
@@ -298,7 +301,13 @@ def main():
     if args.command == 'analizar':
         if min(args.cantidad,args.duracion) < 1:
             parser.error('La cantidad y la duración deben ser positivas.')
-        ranked = ranked_ranges(features(args.vod,duration,audio),duration,args.duracion,args.cantidad)
+        length = args.duracion
+        if args.contexto:
+            with database(folder) as db:
+                length = reference_length(db, length)
+        ranked = ranked_ranges(features(args.vod,duration,audio),duration,length,args.cantidad)
+        if args.contexto:
+            ranked = preserve_speech(ranked, speech_intervals(args.vod.with_suffix(".asr.json"), duration), duration)
         scores = {(a, b): score for a, b, score in ranked}
         ranges = list(scores)
     else:

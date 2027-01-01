@@ -33,6 +33,7 @@ def rebuild(db):
         p = PurePosixPath(member)
         paths[source, str(p.with_suffix("")).casefold()].add(digest)
         names[source, p.stem.casefold()].add(digest)
+        names[None, p.stem.casefold()].add(digest)
         for ident in re.findall(r"(?<!\d)\d{15,22}(?!\d)", p.stem):
             ids[ident].add(digest)
         hashes[digest].add(digest)
@@ -54,7 +55,7 @@ def rebuild(db):
                 for field in PATH_KEYS:
                     if isinstance(record.get(field), str):
                         v = PurePosixPath(record[field].replace("\\", "/")).with_suffix("")
-                        matched = paths[source, str(v).casefold()] or paths[source, str(p.parent / v).casefold()] or names[source, v.name.casefold()]
+                        matched = paths[source, str(v).casefold()] or paths[source, str(p.parent / v).casefold()] or names[source, v.name.casefold()] or names[None, v.name.casefold()]
                         if matched:
                             evidence.append((field, matched))
                 for field in ID_KEYS:
