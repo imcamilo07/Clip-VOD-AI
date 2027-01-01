@@ -9,6 +9,7 @@ import zipfile
 
 from kick import MEDIA, file_digest
 from clips import database
+from enlaces import rebuild
 
 
 @contextmanager
@@ -61,10 +62,13 @@ def main():
     with database(args.datos) as db:
         for source in args.fuentes:
             print(f"{source}: {ingest(db, source)} archivos de vídeo")
+        rebuild(db)
+        linked, pending = db.execute("SELECT count(digest),count(*)-count(digest) FROM reference_links").fetchone()
         total = db.execute("SELECT COUNT(DISTINCT digest) FROM reference_files").fetchone()[0]
         docs = db.execute("SELECT COUNT(*) FROM reference_documents").fetchone()[0]
         if args.esperados is not None and total != args.esperados:
             raise ValueError(f"Se esperaban {args.esperados} vídeos únicos y se encontraron {total}. Importación revertida.")
+    print(f"Registros vinculados: {linked}; pendientes: {pending}")
     print(f"Biblioteca: {total} vídeos únicos, {docs} documentos de metadatos/comentarios.")
 
 
