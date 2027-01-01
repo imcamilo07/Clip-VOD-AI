@@ -108,15 +108,21 @@ def audiovisual(path):
                 late_peak=next((i for i in peaks if i>=duration*.65), None))
 
 
-def evaluate_scenes(db, annotations):
+def evaluate_scenes(db, annotations, geometry=None):
     """One human cut can match at most one prediction within half a second."""
     totals = {method: [0,0,0] for method in ("legacy_cuts","scene_changes")}
+    if geometry is not None:
+        totals["movimiento_filtrado"] = [0,0,0]
     for digest, labels in annotations.items():
         row = db.execute("SELECT result FROM observations WHERE digest=? AND stage='av' AND config='v2'",
                          (digest,)).fetchone()
         if not row:
             raise ValueError(f"Falta análisis v2 para {digest}")
         av = json.loads(row[0])
+        if geometry is not None:
+            if digest not in geometry:
+                raise ValueError(f"Faltan medidas geométricas para {digest}")
+            av["movimiento_filtrado"] = geometry[digest]
         expected = sorted(float(t) for t in labels)
         if any(not 0 <= t <= av["duration"] for t in expected):
             raise ValueError(f"Anotación fuera del vídeo {digest}")

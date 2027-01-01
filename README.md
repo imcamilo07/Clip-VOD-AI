@@ -64,3 +64,5 @@ El worker guarda los rasgos por bloques de cinco minutos en SQLite. Tras una int
 En el panel puedes seleccionar aprobación manual, automática o semiautomática. En la última, el umbral decide si un candidato puntuado pasa a aprobados. Los cortes marcados sin puntuación quedan pendientes en ese modo. «Editar copia» acorta un clip y opcionalmente lo exporta con el plano completo en vertical 720×1280; guarda la versión para revisión y mantiene el original. Las decisiones humanas y la relación entre versiones quedan en SQLite.
 
 Consulta [análisis e importación de referencias](REFERENCIAS.md) para asociar los archivos por tandas, detectar cambios de escena, guardar texto visible y conversaciones y usar estas últimas en los límites de los cortes.
+
+[Validación de los detectores, exportación de estadísticas y pruebas del editor con el corpus real](VALIDACION.md).

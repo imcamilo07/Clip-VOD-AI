@@ -164,6 +164,8 @@ def database(folder):
           CREATE TABLE IF NOT EXISTS worker_control(id INTEGER PRIMARY KEY,paused INTEGER,experiment REAL);
           INSERT OR IGNORE INTO worker_control VALUES(1,0,20);
           CREATE TABLE IF NOT EXISTS job_status(source TEXT PRIMARY KEY,seconds REAL,total REAL,status TEXT,updated TEXT);
+          CREATE TABLE IF NOT EXISTS edit_recipes(clip INTEGER PRIMARY KEY,original INTEGER,mode TEXT,
+              width INTEGER,title TEXT,cues TEXT);
           CREATE TABLE IF NOT EXISTS decision_notes(decision INTEGER PRIMARY KEY,note TEXT);
           CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY, auto INTEGER NOT NULL);
           INSERT OR IGNORE INTO settings VALUES (1,0);
@@ -268,14 +270,22 @@ def panel(db, token):
             if state == 'aprobado':
                 body += f'<a download="clip-{key}.mp4" href="/video/{key}">Guardar MP4</a>'
             length = clip["end"] - clip["start"]
+            recipe = db.execute("SELECT * FROM edit_recipes WHERE clip=?", (key,)).fetchone()
+            mode,width = "original",720
+            if recipe:
+                mode,width,caption = recipe["mode"],recipe["width"],recipe["title"]
+                subtitle_lines="\n".join(f"{a:.2f}|{b:.2f}|{text}" for a,b,text in json.loads(recipe["cues"]))
+            modes = [("original","Original"),("grupo","Vertical, plano completo"),("auto","Seguir cara o conservar grupo"),
+                     ("centro","Centro"),("izquierda","Izquierda"),("derecha","Derecha")]
+            framing_options = "".join(f'<option value="{value}" {"selected" if value==mode else ""}>{label}</option>'
+                                      for value,label in modes)
+            sizes = "".join(f'<option {"selected" if n==width else ""}>{n}</option>' for n in (720,1080))
             body += (f'<details><summary>Editar copia</summary><form method="post">'
                      f'<input type="hidden" name="token" value="{token}"><input type="hidden" name="id" value="{key}">'
                      f'<label>Desde (s) <input type="number" name="start" step="any" value="0" min="0"></label>'
                      f'<label>Hasta (s) <input type="number" name="end" step="any" value="{length}" max="{length}"></label>'
-                     '<label>Encuadre <select name="encuadre"><option value="original">Original</option>'
-                     '<option value="grupo">Vertical, plano completo</option><option value="auto">Seguir cara o conservar grupo</option>'
-                     '<option value="centro">Centro</option><option value="izquierda">Izquierda</option><option value="derecha">Derecha</option></select></label>'
-                     '<label>Resolución vertical <select name="ancho"><option>720</option><option>1080</option></select></label>'
+                     f'<label>Encuadre <select name="encuadre">{framing_options}</select></label>'
+                     f'<label>Resolución vertical <select name="ancho">{sizes}</select></label>'
                      f'<label>Texto superior <input name="titulo" maxlength="200" value="{html.escape(caption,quote=True)}"></label>'
                      f'<label>Subtítulos (inicio|fin|texto, segundos del clip) <textarea name="cues">{html.escape(subtitle_lines)}</textarea></label>'
 
@@ -302,20 +312,28 @@ def edit_copy(db, folder, row, start, end, vertical, *, mode=None, width=720, ti
         raise ValueError("Intervalo fuera del clip")
     if any(not 0<=a<b<=row["end"]-row["start"]+.01 for a,b,_ in cues):
         raise ValueError("Subtítulos fuera del clip")
+    root = db.execute("""SELECT c.* FROM edit_recipes r JOIN clips c ON c.id=r.original WHERE r.clip=?""",
+                      (row["id"],)).fetchone() or row
+    offset = row["start"]-root["start"]
     key = json.dumps(["edit-v1", row["name"], start, end, vertical] if mode is None else
-                     ["edit-v2",row["name"],start,end,mode,width,title,cues])
+                     ["edit-v3",row["name"],start,end,mode,width,title,cues])
     name = hashlib.sha256(key.encode()).hexdigest() + ".mp4"
     if not (folder / name).exists():
         try:
             if mode is None:
                 preview(folder / row["name"], folder / name, start, end, vertical)
             else:
-                montaje.render(folder/row["name"],folder/name,start,end,mode,width,title,cues)
+                montaje.render(folder/root["name"],folder/name,start+offset,end+offset,mode,width,title,
+                               [(a+offset,b+offset,text) for a,b,text in cues])
         except FileExistsError:
             pass
     db.execute("""INSERT OR IGNORE INTO clips(source,name,start,end,state) VALUES(?,?,?,?,'pendiente')""",
                (row["source"], name, row["start"] + start, row["start"] + end))
     db.execute("INSERT OR IGNORE INTO revisions SELECT ?,id FROM clips WHERE name=?", (row["id"], name))
+    if mode:
+        local_cues=[(max(start,a)-start,min(end,b)-start,text) for a,b,text in cues if a<end and b>start]
+        db.execute("INSERT OR IGNORE INTO edit_recipes SELECT id,?,?,?,?,? FROM clips WHERE name=?",
+                   (root["id"],mode,width,title,json.dumps(local_cues),name))
 
 
 class Review(BaseHTTPRequestHandler):
