@@ -1,0 +1,25 @@
+[Unit]
+Description=Clip-VOD-AI monitor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=clipvod
+Group=clipvod
+EnvironmentFile=/etc/clipvod.env
+WorkingDirectory=/var/lib/clipvod
+ExecStart=/opt/clipvod/worker.sh monitor
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/clipvod
+ProtectHome=true
+NoNewPrivileges=true
+UMask=0027
+MemoryMax=12G
+CPUQuota=350%
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

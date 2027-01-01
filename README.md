@@ -56,3 +56,5 @@ La estructura del ZIP real sigue sin verificarse. El importador conserva los doc
 `python kick.py --autorizados RUTA --datos RUTA` es el punto de entrada finito del trabajo. Puede ejecutarse en Codex Cloud sin servicios externos de cómputo. En un futuro despliegue en una VM de Google Cloud puede usarse el mismo comando con un disco POSIX persistente, Python, las dependencias y FFmpeg. La base de datos, los candidatos y la entrada deben sobrevivir entre trabajos. Para Cloud Run Jobs con almacenamiento de objetos queda pendiente un adaptador de almacenamiento y coordinación duradera apropiado para múltiples instancias. No se han creado recursos ni activado facturación de Google Cloud.
 
 Ejecuta `python -m unittest -v` para probar la detección con respuestas de Kick simuladas, la entrega al selector con un vídeo sintético, la revisión manual, la deduplicación y el rollback del importador.
+
+Para iniciar la VM, instalar los servicios y abrir el panel por SSH, consulta [la guía de Google Cloud](GOOGLE_CLOUD.md). El [contexto](PROJECT_CONTEXT.md) y la [hoja de ruta](ROADMAP.md) conservan las decisiones del proyecto.
