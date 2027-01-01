@@ -7,6 +7,7 @@ from functools import lru_cache
 import json
 import math
 import os
+import re
 from pathlib import Path
 from statistics import median
 
@@ -38,7 +39,9 @@ def fields(record):
     def visit(node):
         for k,v in node.items():
             key = "".join(editorial.tokens(k.replace("_"," ")))
-            if isinstance(v,dict) and key not in {"comments","comentarios","music","sound","audio"}:
+            if key in {"comments","comentarios","comentariospopulares","music","sound","audio","porcentajesobrevistas"} and isinstance(v,(dict,list)):
+                continue
+            if isinstance(v,dict):
                 visit(v)
             elif not isinstance(v,(dict,list)):
                 flat.setdefault(key,v)
@@ -49,6 +52,8 @@ def fields(record):
 def num(data,*keys):
     for k in keys:
         try:
+            if isinstance(data[k],bool):
+                continue
             v = float(data[k])
             if math.isfinite(v) and v>=0:
                 return v
@@ -56,13 +61,13 @@ def num(data,*keys):
             pass
 
 
-def date(value):
+def date(value, assume_utc=True):
     try:
         if str(value).isdigit():
             n = int(value)
             return datetime.fromtimestamp(n/1000 if n>10**11 else n,timezone.utc)
         d = datetime.fromisoformat(str(value).replace("Z","+00:00"))
-        return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+        return d if d.tzinfo or not assume_utc else d.replace(tzinfo=timezone.utc)
     except (ValueError,OverflowError,OSError):
         return None
 
@@ -70,13 +75,30 @@ def date(value):
 def snapshot(raw):
     f = fields(raw)
     first = lambda *keys: next((f[k] for k in keys if f.get(k) is not None),None)
-    age = num(f,"agedays","antiguedaddias","diasdesdepublicacion")
+    seconds = num(f,"antiguedadsegundos")
+    age = seconds/86400 if seconds is not None else num(f,"agedays","antiguedaddias","diasdesdepublicacion")
     if age is None:
-        start,end = date(first("createtime","publishedat","fechapublicacion")), date(first("downloadedat","fechadescarga","collectedat"))
-        if start and end and end>=start:
-            age=(end-start).total_seconds()/86400
+        # Local timestamps without offsets can only be compared with each other.
+        utc_start = ("publicacionutc","createtime","publishedat","fechapublicacion")
+        utc_end = ("descargautc","downloadedat","fechadescarga","collectedat")
+        starts = [date(f.get(k)) for k in utc_start]+[date(f.get("publicacionlocal"),False)]
+        ends = [date(f.get(k)) for k in utc_end]+[date(f.get("descargalocal"),False)]
+        age = next(((end-start).total_seconds()/86400 for start in starts for end in ends
+                    if start and end and bool(start.tzinfo)==bool(end.tzinfo) and end>=start),None)
+    if age is None:
+        label=str(f.get("antiguedadaldescargar","")).strip().casefold()
+        units={"s":1,"segundo":1,"segundos":1,"minuto":60,"minutos":60,
+               "hora":3600,"horas":3600,"día":86400,"días":86400,"dia":86400,"dias":86400}
+        match=re.fullmatch(r"(?:hace )?(\d+(?:[.,]\d+)?)\s*("+"|".join(units)+")",label)
+        if match:
+            number=float(match[1].replace(",","."))
+            if math.isfinite(number):
+                age=number*(units[match[2]]/86400)
     account = first("uniqueid","username","cuenta","autor","author")
     return dict(cuenta=str(account).strip().lower().lstrip("@") if account else None,edad_dias=age,
+                duracion_meta=num(f,"duracionsegundos","durationseconds"),likes=num(f,"diggcount","likes","megusta"),
+                seguidores=num(f,"seguidoresautor","followercount"),estado_comentarios=first("estadocomentarios"),
+                vistas_hora=num(f,"vistaspromedioporhoradesdepublicacion"),
                 vistas=num(f,"playcount","views","viewcount","visualizaciones","vistas","reproducciones"),
                 compartidos=num(f,"sharecount","shares","compartidos"),guardados=num(f,"collectcount","saves","guardados"),
                 comentarios=num(f,"commentcount","comments","comentarios","totalcomentarios"))
@@ -112,14 +134,16 @@ def report(db, annotations=(), role_config=None, asr_config=None):
         rc,roles=choose("roles",role_config)
         ac,speech=choose("asr",asr_config)
         cats=categories(" ".join(s["text"] for s in speech)) if speech is not None else None
-        item=dict(sha256=digest,**stats,documento=doc,registro=key,duracion=av.get("duration"),
+        item=dict(sha256=digest,**stats,documento=doc,registro=key,duracion=av.get("duration",stats["duracion_meta"]),
                   formato=av.get("framing"),cortes_min=av.get("cuts_per_minute"),categorias=cats,
                   reacciones_grupales=sum(e["type"]=="reacción grupal" for e in manual[digest]["labels"]) if digest in manual else None,
                   config_roles=rc,config_asr=ac)
         for label,field in [("texto superior candidato a meme","texto_meme"),("subtítulo probable","subtitulos")]:
             item[field]=any(r["role"]==label for r in roles) if roles is not None else None
         item["zonas"]=sorted({r["zone"] for r in roles}) if roles is not None else None
-        for k in ("compartidos","guardados","comentarios"):
+        if item["vistas_hora"] is None and stats["edad_dias"] and stats["vistas"] is not None:
+            item["vistas_hora"]=stats["vistas"]/(24*stats["edad_dias"])
+        for k in ("compartidos","guardados","likes","comentarios"):
             item[k+"_por_mil"]=1000*stats[k]/stats["vistas"] if stats["vistas"] and stats[k] is not None else None
         age=stats["edad_dias"]
         item["grupo_edad"]=None if age is None else "0–7" if age<8 else "8–30" if age<31 else "31–90" if age<91 else "91+"
@@ -137,7 +161,7 @@ def report(db, annotations=(), role_config=None, asr_config=None):
 
 def summary(rows):
     metrics = {}
-    for field in ("duracion","cortes_min","compartidos_por_mil","guardados_por_mil",
+    for field in ("edad_dias","likes_por_mil","vistas_hora","duracion","cortes_min","compartidos_por_mil","guardados_por_mil",
                   "comentarios_por_mil","vistas_sobre_mediana","reacciones_grupales"):
         values=[r[field] for r in rows if r[field] is not None]
         metrics[field]={"n":len(values),"mediana":median(values) if values else None}
