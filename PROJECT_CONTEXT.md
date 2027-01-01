@@ -1,0 +1,27 @@
+# Clip-VOD-AI
+
+## Para qué existe
+
+Encontrar, editar y revisar momentos de los directos de **Westcol** en Kick, incluyendo escenas protagonizadas únicamente por amigos o invitados. La máquina debe poder trabajar con el PC del operador apagado. La detección de material es independiente de la aprobación. Empezamos con revisión manual.
+
+## Historia recuperada
+
+Fuente histórica: conversación «Crear web para clips de streamers», 54 páginas. Los prototipos HTML descritos en las páginas 1–3 y 46 grababan en el navegador, con controles de calidad y FPS. La revisión añadía capas, encuadres, formatos y descarga. Las conexiones sociales eran simuladas. La aplicación Python mantiene un flujo independiente con FFmpeg.
+
+La primera biblioteca contenía 24 ejemplos de 6–60 segundos, con mediana de 15,5 s. La segunda reunía 138 publicaciones tras excluir la carpeta de duplicados y cruzar entregas. Había 35 cuentas y pocos ejemplos en bandas intermedias de visitas. La revisión inicial fue visual y estadística. La tercera reunió 138 + 121 − 2 = **257 publicaciones**. Los nueve ZIP aportaron 124 archivos y 1.271 comentarios populares. Distribución por carpeta: Chanty 23, La Ganga 18, Lonche 11, Wilito 18, Sami 14, Westcol 14, Lonche y Wilito 5, Leandro 14, otros invitados con Westcol 7. Una carpeta es una pista y un vídeo puede tener varios protagonistas.
+
+De esos 124 registros, 80 recorrieron la lista de comentarios, 15 eran parciales, 13 tenían cero comentarios y en 16 faltó la recuperación aunque el contador era positivo. Preservar esta distinción. El consolidado se llama ClipVOD-referencias.zip (451 MB según el PDF) y contiene ClipVOD-v3.json. El PDF enlaza la biblioteca personal y carece de adjuntos incrustados. El esquema y los bytes siguen pendientes de validación aquí. Mantener vídeos, comentarios originales, identificadores privados y credenciales fuera de Git.
+
+## Qué aprender y cómo medirlo
+
+Combinar referencias externas, conocimiento público de la comunidad, decisiones editoriales y métricas de futuras publicaciones. Comparar compartidos, guardados y respuestas por mil vistas entre cuentas y publicaciones de antigüedad semejante. Registrar cuándo se midieron y distinguir ausencia de datos de cero. Las vistas solas mezclan distribución y calidad. Conservar ejemplos de bajo rendimiento, ediciones distintas de una escena y espacio para propuestas experimentales. Reservar directos enteros para evaluación, evitando entrenar con otra edición de un momento de prueba.
+
+Interesan el gancho, preparación, pausa, remate y reacción posterior, incluso en silencio. Analizar transcripción y turnos, entonación, risas, gestos y mensajes autorizados de chat con marcas de tiempo. Considerar memes reconocibles, anuncios, humor espontáneo, nostalgia y situaciones inesperadas. Incorporar jerga paisa y colombiana con naturalidad, evitando forzarla o atribuir una intención sin evidencia. Los perfiles de Westcol, Leandro, Sami/Samulx, Wilito/Willito, Lonche, Chanty y los invitados son hipótesis que se contrastan con escenas. W Reals podría aportar tendencias públicas con acceso autorizado.
+
+Un único motor de edición debe admitir decisiones por escena. Si la reacción de los compañeros contiene el chiste, conservar el grupo. Combinar formato vertical, encuadres individuales, subtítulos y posibles textos meme sin cortar la preparación ni el desenlace. TikTok y YouTube Shorts son destinos previstos. Las estadísticas propias y la publicación están pendientes de integraciones autorizadas.
+
+## Continuidad técnica
+
+875575a introdujo análisis audiovisual local, MP4, revisión persistente y marcado manual. 7cd2699 añadió consulta de Westcol, identificación de enlaces visibles, importación transaccional y deduplicación de copias autorizadas. La página pública de VOD devolvió HTTP 403 en Codex. Un token de metadatos no entrega el vídeo. Para evaluar calidad se necesita al menos un par VOD–referencia correspondiente, anotar los intervalos humanos y comparar hallazgos, omisiones, falsas alarmas y calidad de los extremos.
+
+Codex desarrolla, GitHub conserva las versiones, ChatGPT apoya investigación y planificación. Google Cloud será el entorno de ejecución bajo demanda cuando el propietario autorice crearlo. Objetivo inicial: Ubuntu, 4 vCPU, 16 GB, 50 GB y CPU. Los USD 300 y los 90 días son condiciones propuestas por el operador, pendientes de comprobar en su cuenta. Los hitos siguientes están en ROADMAP.md y la operación de la VM en GOOGLE_CLOUD.md.
