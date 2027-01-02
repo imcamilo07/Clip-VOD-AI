@@ -1,5 +1,6 @@
 """Comparación aislada por vídeo en Linux. Salida JSONL, una medida por ejecución."""
 import argparse
+import math
 import json
 import os
 from pathlib import Path
@@ -39,6 +40,8 @@ def detect(engine, path):
 
 
 def evaluate(predicted, labels):
+    if not isinstance(labels,list) or any(type(t) not in (float,int) or not math.isfinite(t) or t<0 for t in labels):
+        raise ValueError("Se requiere una lista de segundos válidos por vídeo revisado")
     labels = iter(sorted(labels))
     target = next(labels, None)
     hits = missed = 0
@@ -63,6 +66,8 @@ def measure(python, name, path):
         elapsed = time.monotonic()-start
         output.seek(0)
         return dict(motor=name, detecciones=json.load(output), segundos=elapsed,
+                    local=True, requiere_gpu=False, requiere_api_pago=False,
+                    dependencia_opcional=None if name=="propios" else "scenedetect[opencv-headless]==0.6.7.1",
                     cpu_s=usage.ru_utime+usage.ru_stime, max_rss_kib=usage.ru_maxrss)
 
 
