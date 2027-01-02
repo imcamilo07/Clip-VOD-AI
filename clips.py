@@ -65,7 +65,7 @@ def features(path, duration, audio, offset=0):
     return rows
 
 
-def ranked_ranges(rows, duration, length, count, minimum=0, segments=(), terms=frozenset(), details=None, experiment=0):
+def ranked_ranges(rows, duration, length, count, minimum=0, segments=(), terms=frozenset(), details=None, experiment=0, bonuses=None, seed=42):
     width = min(length, duration)
     last = duration - width
     starts = sorted(set([*range(0, math.ceil(last), max(1, length // 4)), last]))
@@ -89,8 +89,11 @@ def ranked_ranges(rows, duration, length, count, minimum=0, segments=(), terms=f
             audio = windows[i][:,2]
             reaction = float((audio.max()-audio.mean()) / max(1,audio.max()))
             scores[i], metrics, caption = editorial.signals(start,start+width,active_segments,terms,scores[i],reaction)
+            cats = informe.categories(" ".join(s["text"] for s in active_segments))
+            bonus = max(((bonuses or {}).get(c,0) for c in cats),default=0)
+            scores[i] = min(1,scores[i]+bonus)
             if details is not None:
-                metrics["categorias"] = informe.categories(" ".join(s["text"] for s in active_segments))
+                metrics.update(categorias=cats,bono_resultados=bonus)
                 details[start,start+width] = (metrics,caption)
     for i in np.argsort(-scores, kind="stable"):
         if scores[i] < minimum:
@@ -101,12 +104,14 @@ def ranked_ranges(rows, duration, length, count, minimum=0, segments=(), terms=f
             if len(selected) == count:
                 break
     quota = int(len(selected)*experiment/100+.5)
+    if len(selected)==1 and seed!=42:
+        quota = int(random.Random(seed).random()*100 < experiment)
     if quota:
         original = selected[:]
         selected = selected[:-quota]
         pool = [i for i in range(len(starts)) if scores[i]>=minimum and
                 all(starts[i]!=a for a,_,_ in original)]
-        random.Random(42).shuffle(pool)
+        random.Random(seed).shuffle(pool)
         for i in pool:
             a,b = starts[i],starts[i]+width
             if all(b<=left or a>=right for left,right,_ in selected):
@@ -125,13 +130,15 @@ def ranked_ranges(rows, duration, length, count, minimum=0, segments=(), terms=f
     return sorted(selected)
 
 
-def candidate_batch(db, source, rows, duration, length, count, minimum, contextual):
+def candidate_batch(db, source, rows, duration, length, count, minimum, contextual, speech=None, selection_key=None):
     details = {}
-    segments = speech_segments(source.with_suffix(".asr.json"),duration) if contextual else []
+    segments = speech if speech is not None else (speech_segments(source.with_suffix(".asr.json"),duration) if contextual else [])
     if contextual:
         length = reference_length(db,length)
     experiment = db.execute("SELECT experiment FROM worker_control").fetchone()[0]
-    ranked = ranked_ranges(rows,duration,length,count,minimum,segments,editorial.topics(db) if segments else set(),details,experiment)
+    bonuses = dict(db.execute("SELECT category,bonus FROM editorial_bonus")) if segments and informe.exists(db,"editorial_bonus") else {}
+    seed = int.from_bytes(hashlib.sha256(str(selection_key or source.name).encode()).digest()[:8],"big")
+    ranked = ranked_ranges(rows,duration,length,count,minimum,segments,editorial.topics(db) if segments else set(),details,experiment,bonuses,seed)
     adjusted = preserve_speech(ranked,[(s["start"],s["end"]) for s in segments],duration)
     final_details = {(a,b):details.get((old_a,old_b),({"audiovisual":score},""))
                      for (a,b,score),(old_a,old_b,_) in zip(adjusted,ranked)}

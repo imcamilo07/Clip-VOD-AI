@@ -14,6 +14,8 @@ import time
 
 import clips
 import kick
+import editorial
+import informe
 from simular import similar
 
 
@@ -24,6 +26,8 @@ def schema(db):
             PRIMARY KEY(session,seq));
         CREATE TABLE IF NOT EXISTS live_chat(session TEXT, id TEXT, t REAL, emoji INTEGER,
             PRIMARY KEY(session,id));
+        CREATE TABLE IF NOT EXISTS live_speech(session TEXT,seq INTEGER,a REAL,b REAL,text TEXT);
+        CREATE INDEX IF NOT EXISTS live_speech_time ON live_speech(session,a);
         CREATE INDEX IF NOT EXISTS live_chat_time ON live_chat(session,t);
         CREATE TABLE IF NOT EXISTS live_picks(session TEXT,a REAL,b REAL,PRIMARY KEY(session,a,b));
     """)
@@ -70,8 +74,15 @@ def ingest(db, args, cache, seq, start):
                 raise ValueError("ID o segundo de chat inválido")
             emoji = len(re.findall(r"[\U0001f300-\U0001faff\u2600-\u27bf]|\[emote:\d+:[^\]]+\]",e["texto"]))
             messages.append((args.sesion,e["id"],start+t,emoji))
+        speech = []
+        for cue in manifest.get("voz",[]):
+            a,b = cue["start"],cue["end"]
+            if not 0<=a<b<=duration+.001 or not isinstance(cue["text"],str):
+                raise ValueError("Intervención fuera del segmento")
+            speech.append((args.sesion,seq,start+a,start+min(b,duration),cue["text"]))
         copy.replace(target)
         with db:
+            db.executemany("INSERT INTO live_speech VALUES(?,?,?,?,?)",speech)
             db.executemany("INSERT OR IGNORE INTO live_chat VALUES(?,?,?,?)",messages)
             db.execute("INSERT INTO live_parts VALUES(?,?,?,?,0)", (args.sesion,seq,start,start+duration))
     return True
@@ -82,7 +93,14 @@ def process_part(db,args,cache,part,frontier):
     path = cache/f"{seq}.mp4"
     duration,audio = clips.probe(path)
     rows = clips.features(path,duration,audio)
-    scores,_ = clips.candidate_batch(db,path,rows,duration,args.duracion,1,0,False)
+    def speech_between(left,right):
+        return [dict(start=a,end=b,text=t) for a,b,t in db.execute(
+            "SELECT a,b,text FROM live_speech WHERE session=? AND b>? AND a<? ORDER BY a",
+            (args.sesion,left,right))]
+    speech = [dict(start=max(0,s["start"]-start),end=min(duration,s["end"]-start),text=s["text"])
+              for s in speech_between(start,end)]
+    scores,details = clips.candidate_batch(db,path,rows,duration,args.duracion,1,0,bool(speech),
+                                           speech=speech,selection_key=f"{args.sesion}:{seq}")
     (a,b),score = next(iter(scores.items()))
     counts = Counter()
     emoji_counts = Counter()
@@ -93,12 +111,25 @@ def process_part(db,args,cache,part,frontier):
         emoji_counts[bucket] += emoji
     peak = max(counts, key=lambda k:(counts[k]+min(counts[k],emoji_counts[k]),-k), default=None)
     center = start+(a+b)/2
-    signals = {"audiovisual":score}
+    signals = dict(details[a,b][0])
+    signals.setdefault("audiovisual",score)
     if peak is not None and counts[peak] >= args.min_mensajes:
         center = min(end,start+(peak+.5)*args.ventana_chat)
         signals.update(mensajes=counts[peak],emojis=emoji_counts[peak],retraso=args.retraso)
     left = max(0,center-args.antes)
     right = min(frontier,center+args.despues)
+    observed = speech_between(left,right)
+    caption = ""
+    if observed:
+        score,updated,caption = editorial.signals(left,right,observed,editorial.topics(db),signals["audiovisual"],signals.get("reaccion",0))
+        cats = informe.categories(" ".join(s["text"] for s in observed))
+        bonuses = dict(db.execute("SELECT category,bonus FROM editorial_bonus")) if informe.exists(db,"editorial_bonus") else {}
+        bonus = max((bonuses.get(c,0) for c in cats),default=0)
+        score = min(1,score+bonus)
+        signals.update(updated,subtitulos=observed,categorias=cats,bono_resultados=bonus)
+    else:
+        score = signals["audiovisual"]
+        signals = {k:v for k,v in signals.items() if k in ("audiovisual","mensajes","emojis","retraso","experimental")}
     with db:
         known = db.execute("SELECT a,b FROM live_picks WHERE session=? AND b>? AND a<?",
                            (args.sesion,left,right))
@@ -117,7 +148,7 @@ def process_part(db,args,cache,part,frontier):
                 origin = chunks[0][1]
                 local = (left-origin,right-origin)
                 clips.add(args.datos,window,[local],content_digest=f"live:{args.sesion}:{seq}",
-                          scores={local:score},details={local:(signals,"")},connection=db,time_offset=origin)
+                          scores={local:score},details={local:(signals,caption)},connection=db,time_offset=origin)
                 db.execute("INSERT INTO live_picks VALUES(?,?,?)",(args.sesion,left,right))
         db.execute("UPDATE live_parts SET done=1 WHERE session=? AND seq=?",(args.sesion,seq))
 

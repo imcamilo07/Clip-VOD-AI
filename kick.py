@@ -1,6 +1,7 @@
 """Descubrimiento de Westcol y procesamiento local bajo demanda."""
 import argparse
 import fcntl
+from functools import lru_cache
 import hashlib
 from html.parser import HTMLParser
 import json
@@ -162,6 +163,25 @@ def sources(inbox):
                     yield part, session, int(part.stem)
 
 
+@lru_cache(maxsize=1)
+def cpu_model(directory):
+    from referencias import load_model
+    return load_model(directory)
+
+
+def automatic_speech(db, source, digest, model):
+    from referencias import transcript
+    directory = Path(model).resolve()
+    db.execute("CREATE TABLE IF NOT EXISTS worker_speech(digest TEXT,model TEXT,payload TEXT,PRIMARY KEY(digest,model))")
+    saved = db.execute("SELECT payload FROM worker_speech WHERE digest=? AND model=?",(digest,str(directory))).fetchone()
+    if saved:
+        return json.loads(saved[0])
+    result = transcript(source,cpu_model(directory))
+    db.execute("INSERT INTO worker_speech VALUES(?,?,?)",(digest,str(directory),json.dumps(result)))
+    db.commit()
+    return result
+
+
 def process(db, folder, inbox):
     if not inbox.is_dir():
         raise ValueError(f"No existe la carpeta de grabaciones autorizadas: {inbox}")
@@ -196,9 +216,13 @@ def process(db, folder, inbox):
                 threshold = float(minimum) if minimum else 0
                 if not 0 <= threshold <= 1:
                     raise ValueError("CLIP_MIN_SCORE debe estar entre 0 y 1")
-                contextual = os.getenv("CLIP_CONTEXT") == "1"
+                model = os.getenv("CLIP_WHISPER_MODEL")
+                contextual = bool(model) or os.getenv("CLIP_CONTEXT") == "1"
+                speech = None
+                if model and not source.with_suffix(".asr.json").exists() and audio:
+                    speech = automatic_speech(db,source,digest,model)
                 scores, details = clips.candidate_batch(db,source,rows,duration,30,None if minimum else 5,
-                                                        threshold,contextual)
+                                                        threshold,contextual,speech=speech,selection_key=digest)
                 clips.add(folder, source, scores, content_digest=digest, scores=scores, details=details)
                 db.execute("DELETE FROM feature_blocks_v1 WHERE digest=?", (digest,))
                 db.execute("UPDATE job_status SET status='completo',updated=CURRENT_TIMESTAMP WHERE source=?", (str(source),))

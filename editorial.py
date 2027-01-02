@@ -138,13 +138,17 @@ def signals(start, end, segments, terms, av, reaction):
     context = min(1,len(words & (terms | PEOPLE))/2)
     metrics = dict(audiovisual=float(av),conversacion=conversation,humor=humor,reaccion=float(reaction),contexto=context)
     score = .62*av + .13*conversation + .10*humor + .08*reaction + .07*context
-    subject = next((s["text"].strip().strip("¿?¡!.") for s in selected if len(tokens(s["text"]))>=2),"")
+    # Favor a line grounded in recurring community vocabulary, then a late payoff.
+    lines=[s["text"].strip() for s in selected if len(tokens(s["text"]))>=2]
+    line=max(reversed(lines),key=lambda t:(len(set(tokens(t)) & terms),bool(LAUGHTER.search(t))),default="")
+    subject=line.strip("¿?¡!.")
+    metrics["terminos_referencia"]=sorted(set(tokens(line)) & terms)
     phrase = ""
     if subject:
         words = subject.split()
         subject = " ".join(words[:12]) + ("…" if len(words)>12 else "")
-        if "?" in quote:
-            phrase = f'La pregunta que soltaron: «{subject}»' if "?" in selected[0]["text"] else f'En plena charla: «{subject}»'
+        if "?" in line:
+            phrase = f'La pregunta que soltaron: «{subject}»'
         else:
-            phrase = f'Cuando tu parcero suelta «{subject}»' if humor else f'En plena charla: «{subject}»'
+            phrase = f'El parcero lo resumió así: «{subject}»' if humor and metrics['terminos_referencia'] else f'Cuando tu parcero suelta «{subject}»' if humor else f'En plena charla: «{subject}»'
     return float(score), metrics, phrase
