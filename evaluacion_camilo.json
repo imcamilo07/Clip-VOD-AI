@@ -1,0 +1,116 @@
+[
+  {
+    "id": "00e7a4b3",
+    "dictado": "Cámara fija, Westcol acaricia a su perrita.",
+    "formato": "indeterminado",
+    "revisado": true,
+    "eventos": []
+  },
+  {
+    "id": "03bc1306",
+    "dictado": "Movimiento natural del camarógrafo y zoom entre 7 y 8 segundos.",
+    "formato": "indeterminado",
+    "revisado": true,
+    "eventos": [
+      {
+        "tipo": "movimiento_camara",
+        "segundo": null
+      },
+      {
+        "tipo": "zoom",
+        "segundo": 7.5
+      }
+    ]
+  },
+  {
+    "id": "045b7c9f",
+    "dictado": "Cámara en movimiento durante gran parte del video. Cortes aproximadamente en 61 y 130.",
+    "formato": "indeterminado",
+    "revisado": true,
+    "eventos": [
+      {
+        "tipo": "movimiento_camara",
+        "segundo": null
+      },
+      {
+        "tipo": "corte_temporal",
+        "segundo": 61
+      },
+      {
+        "tipo": "corte_temporal",
+        "segundo": 130
+      }
+    ]
+  },
+  {
+    "id": "0787b9f4",
+    "dictado": "Camarógrafo caminando y siguiendo a Leandro.",
+    "formato": "irl",
+    "revisado": true,
+    "eventos": [
+      {
+        "tipo": "movimiento_camara",
+        "segundo": null
+      }
+    ]
+  },
+  {
+    "id": "0a111725",
+    "dictado": "Vibraciones del vehículo y giro de cámara entre 25 y 26.",
+    "formato": "vehiculo",
+    "revisado": true,
+    "eventos": [
+      {
+        "tipo": "vibracion",
+        "segundo": null
+      },
+      {
+        "tipo": "movimiento_camara",
+        "segundo": 25.5
+      }
+    ]
+  },
+  {
+    "id": "0b7aede7",
+    "dictado": "Cambio de encuadre alrededor del segundo 9, conservando la continuidad temporal.",
+    "formato": "indeterminado",
+    "revisado": true,
+    "eventos": [
+      {
+        "tipo": "reencuadre",
+        "segundo": 9
+      }
+    ]
+  },
+  {
+    "id": "0efc8428",
+    "dictado": "Cámara fija, movimiento de personas.",
+    "formato": "indeterminado",
+    "revisado": true,
+    "eventos": [
+      {
+        "tipo": "movimiento_protagonistas",
+        "segundo": null
+      }
+    ]
+  },
+  {
+    "id": "1b67da2e",
+    "dictado": "Pantalla dividida con varios integrantes de La Ganga.",
+    "formato": "pantalla_dividida",
+    "revisado": true,
+    "eventos": []
+  },
+  {
+    "id": "2cddf5f8",
+    "dictado": "Cámara fija y movimiento de dos personas.",
+    "formato": "indeterminado",
+    "revisado": true,
+    "eventos": [
+      {
+        "tipo": "movimiento_protagonistas",
+        "segundo": null
+      }
+    ]
+  }
+]

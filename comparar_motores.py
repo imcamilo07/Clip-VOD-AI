@@ -39,17 +39,17 @@ def detect(engine, path):
     return {engine: [s.get_seconds() for s, _ in scenes(str(path), detector)[1:]]}
 
 
-def evaluate(predicted, labels):
+def evaluate(predicted, labels, tolerance=.5):
     if not isinstance(labels,list) or any(type(t) not in (float,int) or not math.isfinite(t) or t<0 for t in labels):
         raise ValueError("Se requiere una lista de segundos válidos por vídeo revisado")
     labels = iter(sorted(labels))
     target = next(labels, None)
     hits = missed = 0
     for t in sorted(predicted):
-        while target is not None and target < t - .5:
+        while target is not None and target < t - tolerance:
             missed += 1
             target = next(labels, None)
-        if target is not None and abs(t - target) <= .5:
+        if target is not None and abs(t - target) <= tolerance:
             hits += 1
             target = next(labels, None)
     return dict(tp=hits, fp=len(predicted)-hits, fn=missed+int(target is not None)+sum(1 for _ in labels))
@@ -79,7 +79,10 @@ def main():
     p.add_argument("--muestra", type=int, default=257)
     p.add_argument("--previos", action="store_true", help="Limitar a la muestra histórica con AV v1")
     p.add_argument("--anotaciones", type=Path, help="JSON SHA completo -> segundos de cortes revisados")
+    p.add_argument("--tolerancia",type=float,default=.5)
     args = p.parse_args()
+    if not math.isfinite(args.tolerancia) or args.tolerancia<0:
+        p.error("Tolerancia inválida")
     labels = json.loads(args.anotaciones.read_text()) if args.anotaciones else {}
     engines = [("propios", sys.executable)]
     if args.python_scene:
@@ -92,8 +95,8 @@ def main():
             with local_video(db,digest,args.datos) as path:
                 for name, python in engines:
                     row = measure(python,name,path)
-                    quality = {k:evaluate(v, labels[digest]) for k,v in row["detecciones"].items()} if digest in labels else None
-                    print(json.dumps(dict(sha256=digest,calidad=quality,**row)),flush=True)
+                    quality = {k:evaluate(v, labels[digest],args.tolerancia) for k,v in row["detecciones"].items()} if digest in labels else None
+                    print(json.dumps(dict(sha256=digest,calidad=quality,tolerancia=args.tolerancia,**row)),flush=True)
 
 
 if __name__ == "__main__":
