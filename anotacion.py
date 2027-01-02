@@ -57,7 +57,7 @@ def visual(path):
     cap = cv2.VideoCapture(str(path))
     previous = last_shift = None
     events = []
-    borders = []
+    borders = [[],[]]
     try:
         fps = cap.get(cv2.CAP_PROP_FPS)
         n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
@@ -69,9 +69,11 @@ def visual(path):
             if not ok:
                 raise ValueError(f"Fotograma ilegible {index}")
             gray = cv2.cvtColor(cv2.resize(frame,(256,192)),cv2.COLOR_BGR2GRAY)
-            edge = np.abs(np.diff(gray.astype(float),axis=1)).mean(axis=0)
-            k = 64+int(np.argmax(edge[64:192]))
-            borders.append(k if edge[k]>max(24,4*np.median(edge)) else -1)
+            for i,view in enumerate((gray,gray.T)):
+                edge=np.abs(np.diff(view.astype(float),axis=1)).mean(axis=0)
+                lo,hi=len(edge)//4,len(edge)*3//4
+                k=lo+int(np.argmax(edge[lo:hi]))
+                borders[i].append(k if edge[k]>max(24,4*np.median(edge)) else -1)
             if previous is not None:
                 hint = movement(previous,gray)
                 shift,quality = cv2.phaseCorrelate(previous.astype("float32"),gray.astype("float32"))
@@ -86,7 +88,8 @@ def visual(path):
             previous = gray
     finally:
         cap.release()
-    split = len(borders)>=4 and any(sum(abs(v-k)<=1 for v in borders)>.85*len(borders) for k in set(borders) if k>=0)
+    split = any(len(axis)>=4 and any(sum(abs(v-k)<=1 for v in axis)>.85*len(axis)
+                                      for k in set(axis) if k>=0) for axis in borders)
     return dict(hipotesis_formato="pantalla_dividida" if split else "indeterminado",eventos=events)
 
 
@@ -149,7 +152,8 @@ def nearest_format(db, path):
         rival=next((d for d,label,_ in neighbors if label!=top[0][1]),None)
         if rival is not None and top[1][0]<.8*rival:
             match=top[0][1]
-    return dict(sugerido=match,vecinos=top)
+    reviewed=db.execute("SELECT payload FROM editorial_reviews WHERE digest=?",(digest,)).fetchone()
+    return dict(sugerido=match,vecinos=top,revision_del_mismo_video=json.loads(reviewed[0]) if reviewed else None)
 
 
 def main():

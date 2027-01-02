@@ -61,7 +61,7 @@ def ingest(db, args, cache, seq, start):
     with tempfile.TemporaryDirectory(dir=cache) as tmp:
         copy = Path(tmp)/"part.mp4"
         shutil.copyfile(source, copy)
-        measured, _ = clips.probe(copy)
+        measured, has_audio = clips.probe(copy)
         duration = float(manifest.get("duracion", measured))
         if abs(measured-duration) > .25:
             raise ValueError("El reloj declarado difiere del MP4")
@@ -75,7 +75,13 @@ def ingest(db, args, cache, seq, start):
             emoji = len(re.findall(r"[\U0001f300-\U0001faff\u2600-\u27bf]|\[emote:\d+:[^\]]+\]",e["texto"]))
             messages.append((args.sesion,e["id"],start+t,emoji))
         speech = []
-        for cue in manifest.get("voz",[]):
+        cues = manifest.get("voz")
+        model = getattr(args,"modelo",None)
+        if cues is None and model and has_audio:
+            from referencias import transcript
+            cues = [dict(start=max(0,c["start"]),end=min(duration,c["end"]),text=c["text"])
+                    for c in transcript(copy,kick.cpu_model(model.resolve())) if c["start"]<duration and c["end"]>0]
+        for cue in cues or []:
             a,b = cue["start"],cue["end"]
             if not 0<=a<b<=duration+.001 or not isinstance(cue["text"],str):
                 raise ValueError("Intervención fuera del segmento")
@@ -186,7 +192,10 @@ def cycle(db,args,cache):
 def run(args):
     cache = args.datos/"buffer"/hashlib.sha256(args.sesion.encode()).hexdigest()
     cache.mkdir(parents=True,exist_ok=True)
-    config = json.dumps([args.antes,args.despues,args.retraso,args.duracion,args.min_mensajes,args.ventana_chat])
+    options = [args.antes,args.despues,args.retraso,args.duracion,args.min_mensajes,args.ventana_chat]
+    if getattr(args,"modelo",None):
+        options.append(str(args.modelo.resolve()))
+    config = json.dumps(options)
     with (cache/"worker.lock").open("a") as lock, clips.database(args.datos) as db:
         fcntl.flock(lock,fcntl.LOCK_EX)
         schema(db)
@@ -207,6 +216,7 @@ if __name__=="__main__":
     for key in ("entrada","datos"):
         p.add_argument("--"+key,type=Path,required=True)
     p.add_argument("--sesion",required=True)
+    p.add_argument("--modelo",type=Path,help="Modelo Whisper multilingüe CTranslate2 local en CPU")
     p.add_argument("--seguir",action="store_true")
     p.add_argument("--consumir",action="store_true",help="Borra de una cola dedicada cada entrega ya copiada")
     for key,default in (("antes",12),("despues",8),("retraso",4),("duracion",12),("retencion",120),

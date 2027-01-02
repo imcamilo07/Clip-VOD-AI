@@ -68,3 +68,5 @@ Consulta [análisis e importación de referencias](REFERENCIAS.md) para asociar 
 [Validación de los detectores, exportación de estadísticas y pruebas del editor con el corpus real](VALIDACION.md).
 
 [Metadatos reales, cohortes, conocimiento editable, respaldo/restauración, lotes y prueba de continuidad en Linux](SESION_LOCAL.md).
+
+En la rama experimental, consulta la [evaluación humana, el aprendizaje editorial y la exportación manual para TikTok](EVALUACION_EDITORIAL.md).

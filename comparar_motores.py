@@ -74,16 +74,42 @@ def measure(python, name, path):
 def main():
     from referencias import local_video
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--datos", type=Path, required=True)
+    p.add_argument("--datos", type=Path)
     p.add_argument("--python-scene", type=Path)
     p.add_argument("--muestra", type=int, default=257)
     p.add_argument("--previos", action="store_true", help="Limitar a la muestra histórica con AV v1")
     p.add_argument("--anotaciones", type=Path, help="JSON SHA completo -> segundos de cortes revisados")
     p.add_argument("--tolerancia",type=float,default=.5)
+    p.add_argument("--reevaluar",type=Path,help="Reutilizar detecciones de un JSONL existente")
     args = p.parse_args()
     if not math.isfinite(args.tolerancia) or args.tolerancia<0:
         p.error("Tolerancia inválida")
     labels = json.loads(args.anotaciones.read_text()) if args.anotaciones else {}
+    if args.reevaluar:
+        if not labels:
+            p.error("Indica --anotaciones con los vídeos revisados")
+        totals={}
+        seen=set()
+        with args.reevaluar.open() as source:
+            for line in source:
+                row=json.loads(line)
+                digest=row["sha256"]
+                if digest not in labels:
+                    continue
+                for method,times in row["detecciones"].items():
+                    if (digest,method) in seen:
+                        raise ValueError("Detecciones duplicadas en el JSONL")
+                    seen.add((digest,method))
+                    summary=totals.setdefault(method,dict(tp=0,fp=0,fn=0,videos=0))
+                    for k,v in evaluate(times,labels[digest],args.tolerancia).items():
+                        summary[k]+=v
+                    summary["videos"]+=1
+        if not seen:
+            raise ValueError("El JSONL no cubre las anotaciones")
+        print(json.dumps(dict(revisados=len(labels),tolerancia=args.tolerancia,motores=totals)))
+        return
+    if not args.datos:
+        p.error("Indica --datos para analizar vídeo")
     engines = [("propios", sys.executable)]
     if args.python_scene:
         engines.extend((n,args.python_scene) for n in ("ContentDetector","AdaptiveDetector"))
